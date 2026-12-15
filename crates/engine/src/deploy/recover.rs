@@ -69,6 +69,12 @@ impl Run<'_> {
         let restored = Box::pin(self.restore_back(&previous, &id)).await;
         match restored {
             Ok(()) => {
+                self.record_for(
+                    &previous,
+                    "rollback_completed",
+                    format!("current -> {previous}"),
+                )
+                .await;
                 self.discard_failed(&id).await;
                 self.report
                     .log(LogKind::Success, format!("{previous} is live again"));
@@ -226,6 +232,8 @@ impl Run<'_> {
         .await;
         match ran {
             Ok(()) => {
+                self.record("rollback_completed", format!("current -> {target}"))
+                    .await;
                 self.finish(Step::Rollback, format!("current -> {target}"));
                 Ok(())
             }

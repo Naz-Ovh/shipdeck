@@ -117,6 +117,10 @@ impl Run<'_> {
         let checked = Box::pin(self.health(server)).await;
         match checked {
             Ok(detail) => {
+                if let Some(id) = self.release.clone() {
+                    self.record("health_passed", format!("current -> {id}"))
+                        .await;
+                }
                 self.finish(Step::Health, detail);
                 Ok(())
             }

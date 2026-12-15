@@ -16,7 +16,7 @@ mod releases;
 pub use backup::ReleaseFile;
 pub use control::{Control, log_command};
 pub use delta::Unpacked;
-pub use health::{HttpCheck, Probe};
+pub use health::{ActivationVerdict, HttpCheck, Probe};
 pub use inspect::{FileInfo, FileKind, FileText, READ_CAP, ReleaseContents, Source};
 pub use preflight::{Facts, PM2_NEWEST_MAJOR, parse_version};
 pub use releases::{Kind, Listing, ReleaseEntry, RotationPlan, Status, plan_rotation};
@@ -252,7 +252,7 @@ exit 1",
     ///
     /// # Errors
     /// Returns an error when the folders cannot be created.
-    pub async fn prepare(&self, report: &Reporter) -> Result<()> {
+    pub async fn prepare(&self, deployment: &Deployment, report: &Reporter) -> Result<()> {
         if let Some(agent) = self.session.agent() {
             report.log(
                 LogKind::Command,
@@ -266,13 +266,23 @@ exit 1",
             report.log(LogKind::Info, "checking unfinished release files");
             let inspection = agent.inspect_work(&self.dir).await?;
             if let Some(release) = &inspection.uncertain {
-                report.log(
-                    LogKind::Warn,
-                    format!(
-                        "the switch to {release} started but was never confirmed; \
-                         check the live release and the service before deploying"
-                    ),
-                );
+                let verdict = self.activation_verdict(deployment, release).await;
+                if verdict.healthy() {
+                    report.log(LogKind::Success, verdict.line());
+                    if let Err(err) = agent
+                        .record_event(
+                            &self.dir,
+                            release,
+                            "activation_verified",
+                            &format!("current -> {release}"),
+                        )
+                        .await
+                    {
+                        report.log(LogKind::Warn, format!("event activation_verified: {err:#}"));
+                    }
+                } else {
+                    report.log(LogKind::Warn, verdict.line());
+                }
             }
             if !inspection.unfinished.is_empty() {
                 report.log(

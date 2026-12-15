@@ -3,6 +3,7 @@
 
 mod binary;
 mod development;
+mod health_ops;
 mod install;
 mod layout;
 mod lock;

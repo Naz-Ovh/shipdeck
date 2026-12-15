@@ -54,7 +54,7 @@ impl Run<'_> {
         {
             bail!("release {id} already exists; wait one second before deploying again");
         }
-        server.prepare(self.report).await?;
+        server.prepare(self.deployment, self.report).await?;
         self.check_lock()?;
         let on_server = if self.previous.is_some() {
             match server.current_hashes(&id, &plan.candidates()).await {
@@ -135,7 +135,7 @@ impl Run<'_> {
     async fn send(&self, server: &Server, id: &str, bundle: &bundle::Bundle) -> Result<()> {
         let index = self.at(Step::Upload);
         let started = Instant::now();
-        server.prepare(self.report).await?;
+        server.prepare(self.deployment, self.report).await?;
         self.report
             .log(LogKind::Info, "folders ready; starting the upload");
         report_upload(

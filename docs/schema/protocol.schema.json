@@ -414,6 +414,132 @@
       "title": "AgentFileKind",
       "type": "string"
     },
+    "AgentHealthFetch": {
+      "description": "One health URL to fetch as `user` inside the project `root`.",
+      "properties": {
+        "root": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "user": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "root",
+        "user",
+        "url"
+      ],
+      "title": "AgentHealthFetch",
+      "type": "object"
+    },
+    "AgentHealthFetchResult": {
+      "description": "The result of one health URL fetch.",
+      "properties": {
+        "result": {
+          "$ref": "#/definitions/AgentHealthResult"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "AgentHealthFetchResult",
+      "type": "object"
+    },
+    "AgentHealthProbeRequest": {
+      "description": "The service and optional health URL to probe.",
+      "properties": {
+        "service": {
+          "$ref": "#/definitions/AgentService"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user": {
+          "description": "The user the health URL is fetched as.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "user"
+      ],
+      "title": "AgentHealthProbeRequest",
+      "type": "object"
+    },
+    "AgentHealthProbeResult": {
+      "description": "The service's live state, restart count and HTTP check when a URL was set.",
+      "properties": {
+        "http": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AgentHealthResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "restarts": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "AgentHealthProbeResult",
+      "type": "object"
+    },
+    "AgentHealthResult": {
+      "description": "What a health URL answered.",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "Any successful curl or wget answer.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The client ran but the URL did not answer.",
+          "properties": {
+            "failed": {
+              "properties": {
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "failed"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "no_client",
+          "description": "Neither curl nor wget is on the user's PATH.",
+          "type": "string"
+        }
+      ],
+      "title": "AgentHealthResult"
+    },
     "AgentHello": {
       "description": "`agent/hello`: what the engine says about itself.",
       "properties": {

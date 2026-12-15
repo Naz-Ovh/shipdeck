@@ -32,11 +32,25 @@ pub async fn get(session: &Session, id: Id, params: Value) {
             .map_err(|err| convert::failed(&err))?
             .events;
         let active = server.status().await.ok().map(|status| status.active);
+        let uncertain = match inspection.uncertain {
+            Some(release) => {
+                if server
+                    .activation_verdict(&deployable, &release)
+                    .await
+                    .healthy()
+                {
+                    None
+                } else {
+                    Some(release)
+                }
+            }
+            None => None,
+        };
         convert::value(&WorkReport {
             current: inspection.current,
             active,
             unfinished: inspection.unfinished,
-            uncertain: inspection.uncertain,
+            uncertain,
             events,
         })
     }

@@ -6,7 +6,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod health;
 mod release;
+pub use health::*;
 pub use release::*;
 
 /// The agent protocol version this crate speaks.

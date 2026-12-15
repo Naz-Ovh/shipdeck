@@ -181,15 +181,20 @@ impl<'a> Run<'a> {
 
     /// Records one step in the server's event database.
     pub(crate) async fn record(&self, kind: &str, detail: impl Into<String>) {
+        let operation = self.release.clone().unwrap_or_default();
+        self.record_for(&operation, kind, detail).await;
+    }
+
+    /// Records one event for a named release.
+    pub(crate) async fn record_for(&self, operation: &str, kind: &str, detail: impl Into<String>) {
         let Some(session) = &self.session else {
             return;
         };
         let Some(agent) = session.agent() else {
             return;
         };
-        let operation = self.release.clone().unwrap_or_default();
         if let Err(err) = agent
-            .record_event(self.deployment.dir(), &operation, kind, &detail.into())
+            .record_event(self.deployment.dir(), operation, kind, &detail.into())
             .await
         {
             self.report

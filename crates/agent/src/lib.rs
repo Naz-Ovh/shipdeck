@@ -8,6 +8,7 @@ mod dispatch;
 mod env_file;
 mod facts;
 mod files;
+mod health;
 mod identity;
 mod inspect_release;
 mod locks;

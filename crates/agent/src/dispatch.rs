@@ -9,11 +9,11 @@ use shipdeck_protocol::connection::Handle;
 use shipdeck_protocol::message::agent::{
     AgentCommandLease, AgentHello, AgentHelloResult, AgentPing, AgentRunCommand, AgentShutdown,
     BACKUP_CREATE, BACKUP_RESTORE, CLEANUP_WORK, COMMAND_LEASE, DISCARD_RELEASE, EVENT_APPEND,
-    EVENTS_AFTER, EVENTS_RECENT, HASH_CURRENT, HELLO, HashCurrent, INSPECT_WORK, LINK_SHARED,
-    LOCK_PROJECT, LOGS_FOLLOW, LOGS_STOP, PING, PREPARE_PROJECT, PROTOCOL, ProjectLock,
-    RELEASE_CONTENTS, RELEASE_DROP, RELEASE_FILES, RELEASE_READ_FILE, RELEASES_LIST, RUN_COMMAND,
-    SERVER_FACTS, SERVICE_CONTROL, SERVICE_STATUS, SHUTDOWN, SWITCH_RELEASE, UNLOCK_PROJECT,
-    UNPACK_RELEASE, UPLOAD_PREPARE,
+    EVENTS_AFTER, EVENTS_RECENT, HASH_CURRENT, HEALTH_FETCH, HEALTH_PROBE, HELLO, HashCurrent,
+    INSPECT_WORK, LINK_SHARED, LOCK_PROJECT, LOGS_FOLLOW, LOGS_STOP, PING, PREPARE_PROJECT,
+    PROTOCOL, ProjectLock, RELEASE_CONTENTS, RELEASE_DROP, RELEASE_FILES, RELEASE_READ_FILE,
+    RELEASES_LIST, RUN_COMMAND, SERVER_FACTS, SERVICE_CONTROL, SERVICE_STATUS, SHUTDOWN,
+    SWITCH_RELEASE, UNLOCK_PROJECT, UNPACK_RELEASE, UPLOAD_PREPARE,
 };
 use shipdeck_protocol::wire::{ErrorObject, Id, code};
 
@@ -88,6 +88,12 @@ pub(crate) async fn request(
                     .answer_error(id, ErrorObject::new(code::INVALID_PARAMS, err.to_string()))?;
             }
         },
+        HEALTH_FETCH => {
+            environment_operation(connection, id, params, login_env, crate::health::fetch).await?;
+        }
+        HEALTH_PROBE => {
+            environment_operation(connection, id, params, login_env, crate::health::probe).await?;
+        }
         CLEANUP_WORK => operation(connection, id, params, crate::cleanup::cleanup).await?,
         DISCARD_RELEASE => operation(connection, id, params, crate::cleanup::discard).await?,
         LOGS_FOLLOW => match serde_json::from_value(params) {
