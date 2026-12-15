@@ -83,7 +83,9 @@ agent that failed installation or handshake.
 ## Installing it
 
 The bytes never cross SSH for a published release. The engine sends a fixed
-install script, and the server downloads its own build over HTTPS:
+install script, and the server downloads its own build over HTTPS. See
+[the release process](release-process.md) for how maintainers publish the
+archives.
 
 1. Root takes `/var/lib/shipdeck/agent/.install.lock` with `flock`, or an atomic
    `.install.lock.d` directory with stale-owner detection when `flock` is
