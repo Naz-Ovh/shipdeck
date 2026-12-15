@@ -22,16 +22,15 @@ pub use preflight::{Facts, PM2_NEWEST_MAJOR, parse_version};
 pub use releases::{Kind, Listing, ReleaseEntry, RotationPlan, Status, plan_rotation};
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
-use crate::agent::AgentCommandEvent;
+use crate::agent::{Agent, AgentCommandEvent};
 use crate::config::{Deployment, Manager, ManagerKind, release_path};
 use crate::deploy::report::{LogKind, Reporter};
 use crate::release::is_safe_id;
-use crate::ssh::{Output, Session, Stream, sh_quote};
+use crate::ssh::Session;
 use shipdeck_protocol::message::agent::{
     AgentCommandStream, AgentManager, AgentRunCommand, AgentService, AgentServiceAction,
 };
@@ -122,6 +121,19 @@ impl Server {
         Arc::clone(&self.session)
     }
 
+    /// The running agent for this server.
+    ///
+    /// # Errors
+    /// Returns an error when the agent is not running on the server.
+    fn agent(&self) -> Result<Arc<Agent>> {
+        self.session.agent().ok_or_else(|| {
+            anyhow!(
+                "the shipdeck agent is not running on {}",
+                self.session.label
+            )
+        })
+    }
+
     #[must_use]
     pub fn dir(&self) -> &str {
         &self.dir
@@ -154,10 +166,6 @@ impl Server {
     #[must_use]
     pub fn is_static(&self) -> bool {
         self.static_site
-    }
-
-    fn q_dir(&self) -> String {
-        sh_quote(&self.dir)
     }
 
     /// Where the bundle is uploaded before it is unpacked.
@@ -217,81 +225,50 @@ impl Server {
         Ok(())
     }
 
-    /// Runs `script`, logging `what` and every output line, and fails on a
-    /// non-zero exit.
-    async fn run(&self, what: &str, script: &str, report: &Reporter) -> Result<Output> {
-        self.exec_logged(what, script, report).await?.check(what)
-    }
-
-    /// Runs `script`, logging `what` and every output line; the caller
-    /// reads how it ended.
-    async fn exec_logged(&self, what: &str, script: &str, report: &Reporter) -> Result<Output> {
-        report.log(LogKind::Command, format!("{} › {what}", self.session.label));
-        self.session
-            .exec_with(script, |stream, line| {
-                let kind = match stream {
-                    Stream::Out => LogKind::Out,
-                    Stream::Err => LogKind::Err,
-                };
-                report.log(kind, line);
-            })
-            .await
-    }
-
     /// Creates `releases/`, `backups/` and `shared/` if they are missing.
     ///
     /// # Errors
     /// Returns an error when the folders cannot be created.
     pub async fn prepare(&self, deployment: &Deployment, report: &Reporter) -> Result<()> {
-        if let Some(agent) = self.session.agent() {
+        let agent = self.agent()?;
+        report.log(
+            LogKind::Command,
+            format!(
+                "{} › create releases/, backups/ and shared/",
+                self.session.label
+            ),
+        );
+        report.log(LogKind::Info, "creating the release folders");
+        agent.prepare_project(&self.dir).await?;
+        report.log(LogKind::Info, "checking unfinished release files");
+        let inspection = agent.inspect_work(&self.dir).await?;
+        if let Some(release) = &inspection.uncertain {
+            let verdict = self.activation_verdict(deployment, release).await;
+            if verdict.healthy() {
+                report.log(LogKind::Success, verdict.line());
+                if let Err(err) = agent
+                    .record_event(
+                        &self.dir,
+                        release,
+                        "activation_verified",
+                        &format!("current -> {release}"),
+                    )
+                    .await
+                {
+                    report.log(LogKind::Warn, format!("event activation_verified: {err:#}"));
+                }
+            } else {
+                report.log(LogKind::Warn, verdict.line());
+            }
+        }
+        if !inspection.unfinished.is_empty() {
             report.log(
-                LogKind::Command,
+                LogKind::Warn,
                 format!(
-                    "{} › create releases/, backups/ and shared/",
-                    self.session.label
+                    "unfinished root files: {}",
+                    inspection.unfinished.join(", ")
                 ),
             );
-            report.log(LogKind::Info, "creating the release folders");
-            agent.prepare_project(&self.dir).await?;
-            report.log(LogKind::Info, "checking unfinished release files");
-            let inspection = agent.inspect_work(&self.dir).await?;
-            if let Some(release) = &inspection.uncertain {
-                let verdict = self.activation_verdict(deployment, release).await;
-                if verdict.healthy() {
-                    report.log(LogKind::Success, verdict.line());
-                    if let Err(err) = agent
-                        .record_event(
-                            &self.dir,
-                            release,
-                            "activation_verified",
-                            &format!("current -> {release}"),
-                        )
-                        .await
-                    {
-                        report.log(LogKind::Warn, format!("event activation_verified: {err:#}"));
-                    }
-                } else {
-                    report.log(LogKind::Warn, verdict.line());
-                }
-            }
-            if !inspection.unfinished.is_empty() {
-                report.log(
-                    LogKind::Warn,
-                    format!(
-                        "unfinished root files: {}",
-                        inspection.unfinished.join(", ")
-                    ),
-                );
-            }
-        } else {
-            let dir = self.q_dir();
-            report.log(LogKind::Info, "creating the release folders");
-            self.run(
-                "create releases/, backups/ and shared/",
-                &format!("cd {dir} && mkdir -p releases backups shared"),
-                report,
-            )
-            .await?;
         }
         Ok(())
     }
@@ -303,17 +280,12 @@ impl Server {
     /// Returns an error when the release name is unsafe or removal fails.
     pub async fn discard(&self, id: &str, report: &Reporter) -> Result<()> {
         ensure_id(id)?;
-        if let Some(agent) = self.session.agent() {
-            report.log(
-                LogKind::Command,
-                format!("{} › remove releases/{id}", self.session.label),
-            );
-            agent.discard_release(&self.dir, id).await?;
-            return Ok(());
-        }
-        let script = discard_script(&self.dir, id);
-        self.run(&format!("remove releases/{id}"), &script, report)
-            .await?;
+        let agent = self.agent()?;
+        report.log(
+            LogKind::Command,
+            format!("{} › remove releases/{id}", self.session.label),
+        );
+        agent.discard_release(&self.dir, id).await?;
         Ok(())
     }
 
@@ -324,25 +296,12 @@ impl Server {
     /// Returns an error when the release name is unsafe or the switch fails.
     pub async fn switch(&self, id: &str, report: &Reporter) -> Result<()> {
         ensure_id(id)?;
-        if let Some(agent) = self.session.agent() {
-            report.log(
-                LogKind::Command,
-                format!("{} › point current at {id}", self.session.label),
-            );
-            agent.switch_release(&self.dir, id).await?;
-            return Ok(());
-        }
-        let script = format!(
-            "set -e
-cd {dir}
-[ -d releases/{id} ] || {{ echo 'releases/{id} does not exist' >&2; exit 1; }}
-ln -sfn releases/{id} .current.next
-mv -Tf .current.next current
-echo \"current -> $(readlink current)\"",
-            dir = self.q_dir()
+        let agent = self.agent()?;
+        report.log(
+            LogKind::Command,
+            format!("{} › point current at {id}", self.session.label),
         );
-        self.run(&format!("point current at {id}"), &script, report)
-            .await?;
+        agent.switch_release(&self.dir, id).await?;
         Ok(())
     }
 
@@ -435,43 +394,19 @@ echo \"current -> $(readlink current)\"",
         if shared.is_empty() {
             return Ok(());
         }
-        if let Some(agent) = self.session.agent() {
-            report.log(
-                LogKind::Command,
-                format!(
-                    "{} › link shared folders into the release",
-                    self.session.label
-                ),
-            );
-            let paths: Vec<String> = shared
-                .iter()
-                .map(|entry| release_path(entry).unwrap_or_else(|_| entry.clone()))
-                .collect();
-            agent.link_shared(&self.dir, id, &paths).await?;
-            return Ok(());
-        }
-        let mut script = format!("set -e\ncd {}\n", self.q_dir());
-        for entry in shared {
-            let entry = release_path(entry).unwrap_or_else(|_| entry.clone());
-            let link = sh_quote(&format!("releases/{id}/{entry}"));
-            let _ = write!(
-                script,
-                "mkdir -p {shared}
-if [ -e {link} ] || [ -L {link} ]; then echo {exists} >&2; exit 1; fi
-mkdir -p \"$(dirname {link})\"
-ln -s {target} {link}
-echo {done}
-",
-                shared = sh_quote(&format!("shared/{entry}")),
-                target = sh_quote(&format!("{}/shared/{entry}", self.dir)),
-                exists = sh_quote(&format!(
-                    "releases/{id}/{entry} came in the release, but it is shared"
-                )),
-                done = sh_quote(&format!("{entry} -> shared/{entry}")),
-            );
-        }
-        self.run("link shared folders into the release", &script, report)
-            .await?;
+        let agent = self.agent()?;
+        report.log(
+            LogKind::Command,
+            format!(
+                "{} › link shared folders into the release",
+                self.session.label
+            ),
+        );
+        let paths: Vec<String> = shared
+            .iter()
+            .map(|entry| release_path(entry).unwrap_or_else(|_| entry.clone()))
+            .collect();
+        agent.link_shared(&self.dir, id, &paths).await?;
         Ok(())
     }
 
@@ -640,26 +575,9 @@ pub struct CommandEnv {
     pub vars: Vec<(String, String)>,
 }
 
-/// Removes `releases/<id>`, everything sent to make it, and its backup.
-fn discard_script(dir: &str, id: &str) -> String {
-    format!(
-        "cd {dir} && rm -rf releases/{id} releases/.{id}.partial releases/.{id}.tar.zst \
-releases/.{id}.paths releases/.{id}.sha256 releases/.{id}.checked releases/.{id}.reuse.* \
-backups/{id}.tar.zst backups/.{id}.tar.zst.part backups/.{id}.files",
-        dir = sh_quote(dir)
-    )
-}
-
 pub(crate) fn ensure_id(id: &str) -> Result<()> {
     if !is_safe_id(id) {
         bail!("refusing an unexpected release name: {id:?}");
     }
     Ok(())
-}
-
-/// `key=value` lines from a script, in order.
-fn pairs(text: &str) -> Vec<(&str, &str)> {
-    text.lines()
-        .filter_map(|line| line.split_once('='))
-        .collect()
 }

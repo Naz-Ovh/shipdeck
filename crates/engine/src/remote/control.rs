@@ -104,9 +104,7 @@ impl Server {
         if self.is_static() {
             bail!("a static site has no process to {}", action.verb());
         }
-        let Some(agent) = self.session.agent() else {
-            bail!("the shipdeck agent is not connected");
-        };
+        let agent = self.agent()?;
         let action = match action {
             Control::Stop => AgentServiceAction::Stop,
             Control::Start => AgentServiceAction::Start,

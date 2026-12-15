@@ -6,7 +6,6 @@ use anyhow::{Result, bail};
 
 use super::{Server, ensure_id};
 use crate::release::Manifest;
-use crate::ssh::sh_quote;
 
 /// How much of a file is read to show it.
 pub const READ_CAP: u64 = 512 * 1024;
@@ -77,69 +76,30 @@ impl Server {
     /// Returns an error when the release name is unsafe or the listing fails.
     pub async fn contents(&self, id: &str, source: Source) -> Result<ReleaseContents> {
         ensure_id(id)?;
-        if let Some(agent) = self.session.agent() {
-            let found = agent
-                .release_contents(&self.dir, id, source == Source::Backup)
-                .await?;
-            return Ok(ReleaseContents {
-                files: found
-                    .files
-                    .into_iter()
-                    .map(|file| FileInfo {
-                        path: file.path,
-                        kind: match file.kind {
-                            shipdeck_protocol::message::agent::AgentFileKind::Dir => FileKind::Dir,
-                            shipdeck_protocol::message::agent::AgentFileKind::File => {
-                                FileKind::File
-                            }
-                            shipdeck_protocol::message::agent::AgentFileKind::Link => {
-                                FileKind::Link
-                            }
-                        },
-                        mode: file.mode,
-                        size: file.size,
-                        target: file.target,
-                    })
-                    .collect(),
-                manifest: found
-                    .manifest
-                    .as_deref()
-                    .and_then(|text| serde_json::from_str(text).ok()),
-            });
-        }
-        let script = match source {
-            Source::Folder => format!(
-                "set -e
-cd {dir}/releases/{id}
-find . -mindepth 1 -printf '%M\\t%s\\t%P\\t%l\\0'",
-                dir = self.q_dir()
-            ),
-            Source::Backup => format!(
-                "set -e
-cd {dir}
-tar -I zstd -xOf backups/{id}.tar.zst --occurrence=1 ./.shipdeck/release.json 2>/dev/null | tr -d '\\n\\t'
-echo
-tar -I zstd -tvf backups/{id}.tar.zst",
-                dir = self.q_dir()
-            ),
-        };
-        let out = self
-            .session
-            .exec(&script)
-            .await?
-            .check(&format!("listing the files of {id}"))?;
-        Ok(match source {
-            Source::Folder => ReleaseContents {
-                files: parse_find(&out.stdout),
-                manifest: None,
-            },
-            Source::Backup => {
-                let (json, listing) = out.stdout.split_once('\n').unwrap_or_default();
-                ReleaseContents {
-                    files: parse_tar_listing(listing),
-                    manifest: serde_json::from_str(json).ok(),
-                }
-            }
+        let agent = self.agent()?;
+        let found = agent
+            .release_contents(&self.dir, id, source == Source::Backup)
+            .await?;
+        Ok(ReleaseContents {
+            files: found
+                .files
+                .into_iter()
+                .map(|file| FileInfo {
+                    path: file.path,
+                    kind: match file.kind {
+                        shipdeck_protocol::message::agent::AgentFileKind::Dir => FileKind::Dir,
+                        shipdeck_protocol::message::agent::AgentFileKind::File => FileKind::File,
+                        shipdeck_protocol::message::agent::AgentFileKind::Link => FileKind::Link,
+                    },
+                    mode: file.mode,
+                    size: file.size,
+                    target: file.target,
+                })
+                .collect(),
+            manifest: found
+                .manifest
+                .as_deref()
+                .and_then(|text| serde_json::from_str(text).ok()),
         })
     }
 
@@ -156,117 +116,13 @@ tar -I zstd -tvf backups/{id}.tar.zst",
         {
             bail!("refusing an unexpected file name: {path:?}");
         }
-        if let Some(agent) = self.session.agent() {
-            let found = agent
-                .read_release_file(&self.dir, id, source == Source::Backup, path, READ_CAP)
-                .await?;
-            return Ok(FileText {
-                text: found.text,
-                binary: found.binary,
-            });
-        }
-        let member = sh_quote(&format!("./{path}"));
-        let script = match source {
-            Source::Folder => format!(
-                "cd {dir}/releases/{id} && head -c {READ_CAP} -- {member}",
-                dir = self.q_dir()
-            ),
-            // tar stops at the first match; head may close the pipe early.
-            Source::Backup => format!(
-                "cd {dir} || exit 1
-tar -I zstd -xOf backups/{id}.tar.zst --occurrence=1 -- {member} | head -c {READ_CAP}",
-                dir = self.q_dir()
-            ),
-        };
-        let out = self.session.exec(&script).await?;
-        if out.stdout.is_empty() && !out.stderr.trim().is_empty() {
-            bail!("reading {path}: {}", out.stderr.trim());
-        }
+        let agent = self.agent()?;
+        let found = agent
+            .read_release_file(&self.dir, id, source == Source::Backup, path, READ_CAP)
+            .await?;
         Ok(FileText {
-            binary: out.stdout.contains('\0'),
-            text: out.stdout,
+            text: found.text,
+            binary: found.binary,
         })
     }
 }
-
-/// Reads `find -printf '%M\t%s\t%P\t%l\0'`: mode, size, path, link target.
-pub(super) fn parse_find(text: &str) -> Vec<FileInfo> {
-    let mut files: Vec<FileInfo> = text
-        .split('\0')
-        .filter_map(|record| {
-            let mut fields = record.splitn(4, '\t');
-            let (mode, size, path, target) = (
-                fields.next()?,
-                fields.next()?,
-                fields.next()?,
-                fields.next()?,
-            );
-            if path.is_empty() {
-                return None;
-            }
-            let kind = kind_of(mode);
-            Some(FileInfo {
-                path: path.to_string(),
-                kind,
-                mode: mode.to_string(),
-                size: size.parse().unwrap_or(0),
-                target: (kind == FileKind::Link).then(|| target.to_string()),
-            })
-        })
-        .collect();
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    files
-}
-
-/// Reads GNU `tar -tv` lines: `-rw-r--r-- root/root 12 2026-10-17 18:37 ./a`,
-/// a folder's name ending in `/`, a link's in ` -> target`.
-pub(super) fn parse_tar_listing(text: &str) -> Vec<FileInfo> {
-    let mut files: Vec<FileInfo> = text
-        .lines()
-        .filter_map(|line| {
-            let (mode, rest) = word(line)?;
-            let (_owner, rest) = word(rest)?;
-            let (size, rest) = word(rest)?;
-            let (_date, rest) = word(rest)?;
-            let (_time, rest) = word(rest)?;
-            let name = rest.strip_prefix(' ')?;
-            let kind = kind_of(mode);
-            let (name, target) = match name.split_once(" -> ") {
-                Some((name, target)) if kind == FileKind::Link => (name, Some(target)),
-                _ => (name, None),
-            };
-            let path = name
-                .strip_prefix("./")
-                .unwrap_or(name)
-                .trim_end_matches('/');
-            (!path.is_empty() && path != ".").then(|| FileInfo {
-                path: path.to_string(),
-                kind,
-                mode: mode.to_string(),
-                size: size.parse().unwrap_or(0),
-                target: target.map(str::to_string),
-            })
-        })
-        .collect();
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    files
-}
-
-/// The first word of `text` and what follows it, from the space after it.
-fn word(text: &str) -> Option<(&str, &str)> {
-    let text = text.trim_start_matches(' ');
-    let end = text.find(' ')?;
-    Some((&text[..end], &text[end..]))
-}
-
-fn kind_of(mode: &str) -> FileKind {
-    match mode.chars().next() {
-        Some('d') => FileKind::Dir,
-        Some('l') => FileKind::Link,
-        _ => FileKind::File,
-    }
-}
-
-#[cfg(test)]
-#[path = "inspect_test.rs"]
-mod tests;

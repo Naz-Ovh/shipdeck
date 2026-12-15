@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use super::{Server, ensure_id};
 use crate::config::Keep;
 use crate::deploy::report::Reporter;
-use crate::release::{Manifest, ReleaseName, is_safe_id};
+use crate::release::{Manifest, ReleaseName};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -117,59 +117,6 @@ fn by_newest(entries: &mut [ReleaseEntry]) {
     });
 }
 
-/// Parses the tab-separated lines the listing script prints: `current`,
-/// `open` for each folder, `backup` for each tarball.
-pub(super) fn parse_listing(text: &str) -> Listing {
-    let mut listing = Listing::default();
-    let mut backups: Vec<(&str, Option<u64>)> = Vec::new();
-    let kb = |text: &str| text.trim().parse::<u64>().ok().map(|kb| kb * 1024);
-    for line in text.lines() {
-        let fields: Vec<&str> = line.split('\t').collect();
-        match fields.as_slice() {
-            ["current", target] => {
-                let id = target.rsplit('/').next().unwrap_or(target).trim();
-                if !id.is_empty() {
-                    listing.current = Some(id.to_string());
-                }
-            }
-            ["open", id, size, rest @ ..] if is_safe_id(id) => {
-                listing.entries.push(ReleaseEntry {
-                    id: id.to_string(),
-                    name: ReleaseName::parse(id),
-                    kind: Kind::Open,
-                    current: false,
-                    size_bytes: kb(size),
-                    backup: false,
-                    manifest: rest
-                        .first()
-                        .and_then(|json| serde_json::from_str(json).ok()),
-                });
-            }
-            ["backup", id, size] if is_safe_id(id) => backups.push((id, kb(size))),
-            _ => {}
-        }
-    }
-    for (id, size) in backups {
-        match listing.entries.iter_mut().find(|e| e.id == id) {
-            Some(entry) => entry.backup = true,
-            None => listing.entries.push(ReleaseEntry {
-                id: id.to_string(),
-                name: ReleaseName::parse(id),
-                kind: Kind::Compressed,
-                current: false,
-                size_bytes: size,
-                backup: true,
-                manifest: None,
-            }),
-        }
-    }
-    for entry in &mut listing.entries {
-        entry.current = entry.kind == Kind::Open && listing.current.as_deref() == Some(&entry.id);
-    }
-    by_newest(&mut listing.entries);
-    listing
-}
-
 /// The engine's listing from the agent's typed one.
 fn from_agent(found: shipdeck_protocol::message::agent::AgentReleases) -> Listing {
     let mut listing = Listing {
@@ -237,34 +184,9 @@ impl Server {
     /// # Errors
     /// Returns an error when the release listing command fails.
     pub async fn list(&self) -> Result<Listing> {
-        if let Some(agent) = self.session.agent() {
-            let found = agent.list_releases(&self.dir).await?;
-            return Ok(from_agent(found));
-        }
-        let script = format!(
-            "cd {dir} 2>/dev/null || exit 0
-printf 'current\\t%s\\n' \"$(readlink current 2>/dev/null)\"
-for d in releases/*/; do
-  [ -d \"$d\" ] || continue
-  id=$(basename \"$d\")
-  kb=$(du -sk \"$d\" 2>/dev/null | cut -f1)
-  js=$(tr -d '\\n\\t' < \"$d.shipdeck/release.json\" 2>/dev/null)
-  printf 'open\\t%s\\t%s\\t%s\\n' \"$id\" \"$kb\" \"$js\"
-done
-for f in backups/*.tar.zst; do
-  [ -f \"$f\" ] || continue
-  id=$(basename \"$f\" .tar.zst)
-  kb=$(du -k \"$f\" 2>/dev/null | cut -f1)
-  printf 'backup\\t%s\\t%s\\n' \"$id\" \"$kb\"
-done",
-            dir = self.q_dir()
-        );
-        let out = self
-            .session
-            .exec(&script)
-            .await?
-            .check("listing releases")?;
-        Ok(parse_listing(&out.stdout))
+        let agent = self.agent()?;
+        let found = agent.list_releases(&self.dir).await?;
+        Ok(from_agent(found))
     }
 
     /// Deletes `releases/<id>` and nothing else.
@@ -273,17 +195,12 @@ done",
     /// Returns an error when the release name is unsafe or deletion fails.
     pub async fn drop_open(&self, id: &str, report: &Reporter) -> Result<()> {
         ensure_id(id)?;
-        if let Some(agent) = self.session.agent() {
-            report.log(
-                crate::deploy::report::LogKind::Command,
-                format!("{} › delete releases/{id}", self.session.label),
-            );
-            agent.drop_release(&self.dir, id, true, false).await?;
-            return Ok(());
-        }
-        let script = format!("cd {dir} && rm -rf releases/{id}", dir = self.q_dir());
-        self.run(&format!("delete releases/{id}"), &script, report)
-            .await?;
+        let agent = self.agent()?;
+        report.log(
+            crate::deploy::report::LogKind::Command,
+            format!("{} › delete releases/{id}", self.session.label),
+        );
+        agent.drop_release(&self.dir, id, true, false).await?;
         Ok(())
     }
 
@@ -293,17 +210,12 @@ done",
     /// Returns an error when the release name is unsafe or deletion fails.
     pub async fn drop_backup(&self, id: &str, report: &Reporter) -> Result<()> {
         ensure_id(id)?;
-        if let Some(agent) = self.session.agent() {
-            report.log(
-                crate::deploy::report::LogKind::Command,
-                format!("{} › delete the backup of {id}", self.session.label),
-            );
-            agent.drop_release(&self.dir, id, false, true).await?;
-            return Ok(());
-        }
-        let script = format!("cd {dir} && rm -f backups/{id}.tar.zst", dir = self.q_dir());
-        self.run(&format!("delete the backup of {id}"), &script, report)
-            .await?;
+        let agent = self.agent()?;
+        report.log(
+            crate::deploy::report::LogKind::Command,
+            format!("{} › delete the backup of {id}", self.session.label),
+        );
+        agent.drop_release(&self.dir, id, false, true).await?;
         Ok(())
     }
 }
