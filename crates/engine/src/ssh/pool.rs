@@ -11,12 +11,16 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::endpoint::Endpoint;
 use super::handler::Client;
 use super::login::{Login, Question};
-use super::shell_env::ShellEnv;
 use super::{CONNECT_TIMEOUT, Session, login};
 
 /// One target's session, or `None` until the first connect. The async lock
 /// makes a second caller wait for the first connection instead of opening another.
 type Slot = Arc<tokio::sync::Mutex<Option<Arc<Session>>>>;
+
+/// Whether the session, and so `agent/hello`, enables the login shell.
+fn shell_env_enabled(pool_allows: bool, target_enables: bool) -> bool {
+    pool_allows && target_enables
+}
 
 /// Opens sessions on demand and keeps them for the rest of the run.
 pub struct Pool {
@@ -146,18 +150,13 @@ impl Pool {
         status("logging in");
         login::authenticate(&mut handle, target, &self.login, &self.asker, &self.secrets).await?;
         status("connected");
-        let mut session = Session {
+        let session = Session {
             handle,
             label,
             user: target.user.clone(),
-            shell_env: ShellEnv::Off,
-            prelude: String::new(),
+            shell_env: shell_env_enabled(self.shell_env, target.shell_env),
             agent: Mutex::new(None),
         };
-        if self.shell_env && target.shell_env {
-            status("reading the login shell's environment");
-            session.load_shell_env().await;
-        }
         session
             .start_agent_with(status, bytes)
             .await
@@ -200,3 +199,7 @@ impl Pool {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "pool_test.rs"]
+mod tests;

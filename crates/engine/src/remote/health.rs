@@ -71,9 +71,7 @@ impl Server {
     /// # Errors
     /// Returns an error when neither curl nor wget is there, or the URL fails.
     pub async fn fetch(&self, url: &str) -> Result<()> {
-        let Some(agent) = self.session.agent() else {
-            bail!("the shipdeck agent is not connected");
-        };
+        let agent = self.agent()?;
         match agent
             .health_fetch(&self.dir, &self.session.user, url)
             .await?
@@ -98,9 +96,7 @@ impl Server {
                 http: self.http_check(url).await?,
             }),
             Some(Manager::Systemd(_) | Manager::Pm2(_)) => {
-                let Some(agent) = self.session.agent() else {
-                    bail!("the shipdeck agent is not connected");
-                };
+                let agent = self.agent()?;
                 let service = self.agent_service()?;
                 let found = agent
                     .health_probe(&service, &self.session.user, url)
@@ -118,9 +114,7 @@ impl Server {
         let Some(url) = url else {
             return Ok(HttpCheck::Skipped);
         };
-        let Some(agent) = self.session.agent() else {
-            bail!("the shipdeck agent is not connected");
-        };
+        let agent = self.agent()?;
         Ok(map_http(
             agent
                 .health_fetch(&self.dir, &self.session.user, url)

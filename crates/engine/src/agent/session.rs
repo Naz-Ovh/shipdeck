@@ -68,7 +68,7 @@ impl Agent {
         let found = layout::installed(session, &prefix).await?;
         let selected = Self::select(session, &prefix, &cli, label, &found, status, bytes).await?;
         let command = layout::launch_command(&prefix, &selected.path, &session.user);
-        let shell_env = !matches!(session.shell_env, crate::ssh::ShellEnv::Off);
+        let shell_env = session.shell_env;
         let path = selected.path;
         status("starting the agent");
         let stream = session.open_stream(&command).await?;

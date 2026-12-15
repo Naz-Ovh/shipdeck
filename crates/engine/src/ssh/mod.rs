@@ -5,17 +5,14 @@ mod endpoint;
 mod handler;
 mod login;
 mod pool;
-mod shell_env;
 mod splitter;
 pub mod ssh_config;
 
 pub use endpoint::Endpoint;
 pub use login::{Login, PASSPHRASE_ENV, Question};
 pub use pool::Pool;
-pub use shell_env::ShellEnv;
-use splitter::{Lines, Splitter};
+use splitter::Lines;
 
-use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -115,10 +112,8 @@ pub struct Session {
     pub label: String,
     /// Who it is logged in as.
     pub user: String,
-    /// Whether scripts get the login shell's environment.
-    pub shell_env: ShellEnv,
-    /// The login shell's exported variables, run before every script.
-    prelude: String,
+    /// Whether app commands get the login shell's environment.
+    pub shell_env: bool,
     /// The agent for this server, or `None` when it could not start.
     agent: Mutex<Option<Arc<crate::agent::Agent>>>,
 }
@@ -129,18 +124,7 @@ impl Session {
         self.handle.is_closed()
     }
 
-    /// Runs a POSIX `sh` script and collects its output.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the channel cannot be opened, the command cannot start,
-    /// it is killed by a signal, or the connection closes before an exit
-    /// status arrives.
-    pub async fn exec(&self, script: &str) -> Result<Output> {
-        self.exec_with(script, |_, _| {}).await
-    }
-
-    /// Runs a POSIX `sh` script without the login shell's environment.
+    /// Runs a POSIX `sh` script without a login shell environment.
     /// Output that must stay clean, such as the agent's protocol channel,
     /// uses this: a startup file that prints would corrupt it.
     ///
@@ -153,9 +137,9 @@ impl Session {
         self.exec_raw_within(script, RAW_TIMEOUT).await
     }
 
-    /// Runs a POSIX `sh` script without the login shell's environment. On
-    /// the server, `timeout` stops the script and its children at `limit`;
-    /// the channel close is only the backstop after the grace period.
+    /// Runs a POSIX `sh` script without a login shell environment. On the
+    /// server, `timeout` stops the script and its children at `limit`; the
+    /// channel close is only the backstop after the grace period.
     ///
     /// # Errors
     ///
@@ -212,51 +196,6 @@ impl Session {
             bail!("the agent channel disappeared");
         };
         Ok(channel.into_stream())
-    }
-
-    /// Runs a POSIX `sh` script, handing each output line to `on_line` as it
-    /// arrives. The script goes through `sh -c` so the login shell (bash,
-    /// zsh, fish, ...) does not matter, after the login shell's environment
-    /// (see [`ShellEnv`]).
-    ///
-    /// # Errors
-    ///
-    /// Fails when the channel cannot be opened, the command cannot start,
-    /// it is killed by a signal, or the connection closes before an exit
-    /// status arrives.
-    pub async fn exec_with(
-        &self,
-        script: &str,
-        on_line: impl FnMut(Stream, &str),
-    ) -> Result<Output> {
-        let script = format!("{}{script}", self.prelude);
-        self.run(&format!("sh -c {}", sh_quote(&script)), on_line)
-            .await
-    }
-
-    /// Captures the login shell's environment for every script after.
-    async fn load_shell_env(&mut self) {
-        let capture = format!("sh -c {}", sh_quote(shell_env::CAPTURE));
-        let found =
-            match tokio::time::timeout(shell_env::TIMEOUT, self.run(&capture, |_, _| {})).await {
-                Err(_) => Err(format!(
-                    "the login shell's startup files took more than {}s",
-                    shell_env::TIMEOUT.as_secs()
-                )),
-                Ok(Err(err)) => Err(format!("{err:#}")),
-                Ok(Ok(out)) => shell_env::prelude(out.code, &out.stdout),
-            };
-        match found {
-            Ok(prelude) => {
-                self.prelude = prelude;
-                self.shell_env = ShellEnv::Loaded;
-            }
-            Err(why) => self.shell_env = ShellEnv::Failed(why),
-        }
-    }
-
-    async fn run(&self, command: &str, on_line: impl FnMut(Stream, &str)) -> Result<Output> {
-        self.run_within(command, None, on_line).await
     }
 
     /// Runs one command, optionally stopping at `limit`. The channel closes
@@ -330,59 +269,6 @@ impl Session {
             stdout: out.text(),
             stderr: err.text(),
         })
-    }
-
-    /// Runs a POSIX `sh` script on a terminal, as `ssh -t` does, handing
-    /// each output line to `on_line` until the script ends or `stop`
-    /// resolves. Stopping closes the channel, so the terminal hangs up and
-    /// what the script runs ends with it. The terminal is `dumb`, so
-    /// programs print no colours, and stderr comes through with stdout.
-    /// Returns the exit code when the script ended on its own.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the terminal cannot be requested or the command started.
-    pub async fn follow(
-        &self,
-        script: &str,
-        mut on_line: impl FnMut(&str),
-        stop: impl Future<Output = ()>,
-    ) -> Result<Option<u32>> {
-        let mut channel = self
-            .handle
-            .channel_open_session()
-            .await
-            .with_context(|| format!("opening a channel to {}", self.label))?;
-        channel
-            .request_pty(false, "dumb", 200, 50, 0, 0, &[])
-            .await
-            .context("asking for a terminal")?;
-        let script = format!("{}{script}", self.prelude);
-        channel
-            .exec(true, format!("sh -c {}", sh_quote(&script)))
-            .await
-            .context("starting the remote command")?;
-        let mut lines = Splitter::default();
-        let mut code = None;
-        tokio::pin!(stop);
-        loop {
-            tokio::select! {
-                msg = channel.wait() => match msg {
-                    Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
-                        lines.feed(&data, &mut on_line);
-                    }
-                    Some(ChannelMsg::ExitStatus { exit_status }) => code = Some(exit_status),
-                    Some(ChannelMsg::Close) | None => break,
-                    Some(_) => {}
-                },
-                () = &mut stop => {
-                    let _ = channel.close().await;
-                    return Ok(None);
-                }
-            }
-        }
-        lines.flush(&mut on_line);
-        Ok(code)
     }
 
     /// Writes `data` to `remote_path`, over SFTP when the server offers it

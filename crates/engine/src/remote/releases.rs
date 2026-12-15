@@ -1,7 +1,7 @@
 //! The releases on the server: listing them, and keeping the newest `open`
 //! unpacked and the next `compressed` only as their backup.
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 
 use super::{Server, ensure_id};
 use crate::config::Keep;
@@ -156,11 +156,8 @@ impl Server {
     /// # Errors
     /// Returns an error when the status commands cannot run.
     pub async fn status(&self) -> Result<Status> {
+        let agent = self.agent()?;
         if self.is_static() {
-            let agent = self
-                .session
-                .agent()
-                .ok_or_else(|| anyhow::anyhow!("the shipdeck agent is not connected"))?;
             let status = agent.static_status(&self.dir).await?;
             return Ok(Status {
                 dir_exists: status.dir_exists,
@@ -168,9 +165,6 @@ impl Server {
                 active: status.active,
             });
         }
-        let Some(agent) = self.session.agent() else {
-            bail!("the shipdeck agent is not connected");
-        };
         let status = agent.service_status(&self.agent_service()?).await?;
         Ok(Status {
             dir_exists: status.dir_exists,

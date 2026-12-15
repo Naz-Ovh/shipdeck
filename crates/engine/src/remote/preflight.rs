@@ -1,6 +1,6 @@
 //! What the server looks like before anything is touched.
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 
 use super::Server;
 use crate::build::{GlibcVersion, normalize_arch};
@@ -83,9 +83,7 @@ impl Server {
     /// # Errors
     /// Returns an error when the server cannot be inspected.
     pub async fn facts(&self, tools: &[String]) -> Result<Facts> {
-        let Some(agent) = self.session.agent() else {
-            bail!("the shipdeck agent is not connected");
-        };
+        let agent = self.agent()?;
         let request = self.facts_request(tools)?;
         let found = agent.server_facts_with(&request).await?;
         Ok(from_agent(found, tools))

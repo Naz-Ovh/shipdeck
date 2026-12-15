@@ -198,25 +198,12 @@ impl Server {
         })
     }
 
-    /// Logged in as root, so nothing needs sudo.
-    #[must_use]
-    pub fn is_root(&self) -> bool {
-        self.session.user == "root"
-    }
-
-    /// `sudo -n `, or nothing for root.
-    fn sudo(&self) -> &'static str {
-        if self.is_root() { "" } else { "sudo -n " }
-    }
-
     /// Creates `dir` for an app's first deploy and gives it to the operator.
     ///
     /// # Errors
     /// Returns an error when the folder cannot be created.
     pub async fn create_app_dir(&self, report: &Reporter) -> Result<()> {
-        let Some(agent) = self.session.agent() else {
-            bail!("the shipdeck agent is not connected");
-        };
+        let agent = self.agent()?;
         report.log(
             LogKind::Command,
             format!("{} › create {}", self.session.label, self.dir),
@@ -314,9 +301,7 @@ impl Server {
         if self.manager_kind() != Some(ManagerKind::Systemd) {
             return Ok(());
         }
-        let Some(agent) = self.session.agent() else {
-            bail!("the shipdeck agent is not connected");
-        };
+        let agent = self.agent()?;
         let svc = self.process.clone();
         report.log(
             LogKind::Command,
@@ -362,9 +347,7 @@ impl Server {
                 format!("{} › restart {}", self.session.label, self.process),
             ),
         }
-        let Some(agent) = self.session.agent() else {
-            bail!("the shipdeck agent is not connected");
-        };
+        let agent = self.agent()?;
         let service = self.agent_service()?;
         let what = if self.manager_kind() == Some(ManagerKind::Pm2) {
             format!("reload {} in pm2", self.process)
@@ -424,9 +407,7 @@ impl Server {
         report: &Reporter,
     ) -> Result<()> {
         let (dir, shown, env_file) = self.place(place, env)?;
-        let Some(agent) = self.session.agent() else {
-            bail!("the shipdeck agent is not connected");
-        };
+        let agent = self.agent()?;
         report.log(
             LogKind::Command,
             format!("{} › {}  ({shown})", self.session.label, command.trim()),
@@ -534,9 +515,7 @@ impl Server {
                 bail!("a static site has no process logs; nginx keeps its own in /var/log/nginx")
             }
         }
-        let Some(agent) = self.session.agent() else {
-            bail!("the shipdeck agent is not connected");
-        };
+        let agent = self.agent()?;
         agent.recent_logs(&self.agent_service()?, 30).await
     }
 }

@@ -13,7 +13,7 @@ use crate::build;
 use crate::config::{Deployment, Manager, ManagerKind, Program};
 use crate::human;
 use crate::remote::{Facts, PM2_NEWEST_MAJOR, ReleaseEntry, Server, parse_version};
-use crate::ssh::{Pool, ShellEnv};
+use crate::ssh::Pool;
 
 /// Below this much free space on the server, preflight stops.
 pub(super) const MIN_FREE: u64 = 100 * 1024 * 1024;
@@ -67,7 +67,7 @@ impl Run<'_> {
                 },
             )
             .await?;
-        log_shell_env(self.report, &session.shell_env);
+        log_shell_env(self.report, session.shell_env);
         self.session = Some(Arc::clone(&session));
         let base = self.base_server(Arc::clone(&session))?;
         let tools = self.tools();
@@ -448,19 +448,16 @@ fn entry_source(entry: &ReleaseEntry) -> crate::remote::Source {
     }
 }
 
-fn log_shell_env(report: &Reporter, shell_env: &ShellEnv) {
-    match shell_env {
-        ShellEnv::Loaded => report.log(
+fn log_shell_env(report: &Reporter, shell_env: bool) {
+    if shell_env {
+        report.log(
             LogKind::Info,
             "server commands get the login shell's environment (server.ssh.shell_env)",
-        ),
-        ShellEnv::Off => report.log(
+        );
+    } else {
+        report.log(
             LogKind::Info,
             "server commands run without the login shell's startup files",
-        ),
-        ShellEnv::Failed(why) => report.log(
-            LogKind::Warn,
-            format!("{why}; server commands run without them"),
-        ),
+        );
     }
 }

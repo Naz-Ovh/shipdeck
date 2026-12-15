@@ -1,6 +1,5 @@
 //! The service by hand, outside a deploy: stop, start and restart it, and
-//! follow its log live. With systemd these run through `sudo -n`, which the
-//! agent start has already shown to work.
+//! follow its log live, through the agent.
 
 use std::future::Future;
 
@@ -9,7 +8,6 @@ use anyhow::{Result, bail};
 use super::Server;
 use crate::agent::AgentLogEvent;
 use crate::config::Manager;
-use crate::ssh::sh_quote;
 use shipdeck_protocol::message::agent::AgentServiceAction;
 
 /// Journal or PM2 lines shown before the log follows.
@@ -39,18 +37,6 @@ fn journal_follow(service: &str) -> String {
     format!("journalctl -u {service} -f -n {LOG_LINES} --no-pager")
 }
 
-/// What follows the log: the journal through `sudo` (empty for root), or
-/// PM2's own logs.
-fn log_script(manager: Option<&Manager>, service: &str, pm2_app: &str, sudo: &str) -> String {
-    match manager {
-        Some(Manager::Systemd(_)) => format!("{sudo}{}", journal_follow(&sh_quote(service))),
-        Some(Manager::Pm2(_)) => {
-            format!("pm2 logs {} --raw --lines {LOG_LINES}", sh_quote(pm2_app))
-        }
-        Some(Manager::Oxmgr(_)) | None => String::new(),
-    }
-}
-
 /// What follows `service`'s log, as a screen names it.
 #[must_use]
 pub fn log_command(manager: Option<&Manager>, process: &str) -> String {
@@ -76,9 +62,7 @@ impl Server {
             Some(Manager::Systemd(_)) => shipdeck_protocol::message::agent::AgentManager::Systemd,
             Some(Manager::Pm2(_)) => shipdeck_protocol::message::agent::AgentManager::Pm2,
         };
-        let Some(agent) = self.session.agent() else {
-            bail!("the shipdeck agent is not connected");
-        };
+        let agent = self.agent()?;
         report.log(
             crate::deploy::report::LogKind::Command,
             format!("{} › retire previous process", self.session.label),
@@ -130,39 +114,27 @@ impl Server {
         if self.is_static() {
             bail!("a static site has no process logs; nginx keeps its own in /var/log/nginx");
         }
-        if let Some(agent) = self.session.agent() {
-            let (view, mut events) = agent.open_log(&self.agent_service()?, LOG_LINES).await?;
-            let mut on_line = on_line;
-            let mut stop = std::pin::pin!(stop);
-            loop {
-                tokio::select! {
-                    () = &mut stop => {
-                        agent.stop_log(view).await;
-                        return Ok(None);
-                    }
-                    event = events.recv() => match event {
-                        Some(AgentLogEvent::Line(line)) => on_line(&line),
-                        Some(AgentLogEvent::Ended { code, error }) => {
-                            if let Some(error) = error {
-                                bail!("{error}");
-                            }
-                            return Ok(code);
-                        }
-                        None => bail!("the agent connection ended while following the log"),
-                    },
+        let agent = self.agent()?;
+        let (view, mut events) = agent.open_log(&self.agent_service()?, LOG_LINES).await?;
+        let mut on_line = on_line;
+        let mut stop = std::pin::pin!(stop);
+        loop {
+            tokio::select! {
+                () = &mut stop => {
+                    agent.stop_log(view).await;
+                    return Ok(None);
                 }
+                event = events.recv() => match event {
+                    Some(AgentLogEvent::Line(line)) => on_line(&line),
+                    Some(AgentLogEvent::Ended { code, error }) => {
+                        if let Some(error) = error {
+                            bail!("{error}");
+                        }
+                        return Ok(code);
+                    }
+                    None => bail!("the agent connection ended while following the log"),
+                },
             }
         }
-        let script = log_script(
-            self.manager.as_ref(),
-            &self.process,
-            &self.process,
-            self.sudo(),
-        );
-        self.session.follow(&script, on_line, stop).await
     }
 }
-
-#[cfg(test)]
-#[path = "control_test.rs"]
-mod tests;
