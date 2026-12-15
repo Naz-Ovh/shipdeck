@@ -101,23 +101,32 @@ impl Store {
         Ok(AgentEvents { events })
     }
 
-    /// The last activation event of one release that was not a health pass.
+    /// The last activation event of one release, unless a confirmation came after it.
     fn unconfirmed_activation(&self, project: &str, operation: &str) -> Result<Option<String>> {
         let mut query = self.0.prepare(
             "SELECT kind FROM events WHERE project = ?1 AND operation = ?2 \
              AND kind IN ('switch_started', 'switch_completed', 'service_restarted', \
-                          'health_passed') ORDER BY sequence DESC LIMIT 1",
+                          'health_passed', 'deploy_completed', 'rollback_completed', \
+                          'activation_verified') ORDER BY sequence DESC LIMIT 1",
         )?;
         let mut rows = query.query(params![project, operation])?;
         Ok(match rows.next()? {
             Some(row) => {
                 let kind: String = row.get(0)?;
-                (kind != "health_passed").then_some(kind)
+                (!CONFIRMATIONS.contains(&kind.as_str())).then_some(kind)
             }
             None => None,
         })
     }
 }
+
+/// Events that confirm a release went live after its switch.
+const CONFIRMATIONS: [&str; 4] = [
+    "health_passed",
+    "deploy_completed",
+    "rollback_completed",
+    "activation_verified",
+];
 
 fn check_project(project: Option<&str>) -> Result<()> {
     if project.is_some_and(|p| p.is_empty() || p.len() > 4096) {
