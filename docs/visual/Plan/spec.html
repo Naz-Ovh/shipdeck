@@ -376,7 +376,7 @@
             <text class="s" x="584" y="105">starts</text>
             <rect class="n orange" x="456" y="118" width="240" height="54" rx="10"/>
             <text class="m b" x="576" y="141">shipdeck-agent</text>
-            <text class="m s" x="576" y="160">installed on connect · runs as you</text>
+            <text class="m s" x="576" y="160">installed on connect · root via sudo</text>
             <path class="l" d="M530,174 V204" marker-end="url(#mk-a)"/>
             <text class="s" x="538" y="193">services, sudo</text>
             <path class="l" d="M656,174 V204" marker-end="url(#mk-a)"/>
@@ -503,7 +503,7 @@
         <ul class="does">
           <li>Reads the root file and every deploy file it lists, and finds every mistake, with the line and a hint.</li>
           <li>Builds, packs, finds the files that changed, and uploads them.</li>
-          <li>Keeps a project up with systemd or PM2, or serves a static site with no process.</li>
+          <li>Sends the agent every server step: service control, health, logs, facts, deploy-file commands and the rest.</li>
           <li>Holds the SSH connections, logins and host keys: one connection per server.</li>
           <li>Checks the agent on every connection. Same-major versions are compatible; breaking changes require a major release.</li>
           <li>Starts deploys and reports every step to the apps.</li>
@@ -522,11 +522,12 @@
 
       <article class="frame" id="part-agent" data-zoom data-n="#07" data-t="The agent">
         <div class="fhead"><h3>The agent</h3><span class="tag">shipdeck-agent · on demand</span></div>
-        <div class="meta"><span>each server</span><span>as your SSH user</span><span>while you are connected</span></div>
+        <div class="meta"><span>each server</span><span>through your SSH user</span><span>while you are connected</span></div>
         <h4>Does</h4>
         <ul class="does">
+          <li>Runs every server command: preflight facts, app folder, systemd unit, service control, health, logs and deploy-file commands.</li>
           <li>Does file work itself: hash, receive, unpack, verify, link, back up, restore and remove.</li>
-          <li>Runs <code>systemctl</code> and PM2 directly with <code>sudo -n</code> only when the user is not root; reads status, releases and live logs.</li>
+          <li>Runs <code>systemctl</code> and PM2 directly, dropping app and PM2 commands to the service user; reads status, releases and live logs.</li>
           <li>Prepares and verifies releases while connected, then activates them as the final deployment phase. Interrupted files stay until the user approves cleanup.</li>
           <li>Uses separate SSH channels for control messages and binary uploads. Writes are bounded so a dead receiver cannot hang a deploy.</li>
           <li>Writes every event into <code>state.db</code>, each with a number, for <code>shipdeck events</code> and reconnect inspection.</li>
@@ -536,7 +537,7 @@
         <ul class="never">
           <li>Builds anything. Nothing is ever built on the server.</li>
           <li>Opens a port, or keeps running after you leave.</li>
-          <li>Becomes root on its own.</li>
+          <li>Lets app commands inherit root.</li>
         </ul>
       </article>
 
@@ -609,7 +610,7 @@
             <g class="msg"><path class="l" d="M480,340 H638" marker-end="url(#mk-s)"/><text class="m sm" x="560" y="334">switch back, restart</text></g>
             <g class="msg"><path class="l d" d="M275,370 H82" marker-end="url(#mk-s)"/><text class="m sm" x="176" y="364">op/finished: rolled back</text></g>
           </svg>
-          <figcaption>Solid line: a request. Dashed line: an answer or an event. Today, before the agent, the engine drives each server step over SSH itself.</figcaption>
+          <figcaption>Solid line: a request. Dashed line: an answer or an event. The agent runs every server step; the engine only installs, starts and talks to it.</figcaption>
         </figure>
       </article>
 
@@ -853,7 +854,7 @@ docs/                          <span class="c">plan.md, project-progress.html, v
         <div class="fhead"><h3>Three ways</h3></div>
         <div class="ways">
           <div class="way">
-            <h4>No agent <small style="color:var(--muted)">today</small></h4>
+            <h4>No agent <small style="color:var(--muted)">not used</small></h4>
             <figure class="art">
               <svg viewBox="0 0 320 200" role="img" aria-label="The engine sends shell commands over SSH; sshd runs one shell per command; systemd runs the project.">
                 <defs><marker id="mk-w1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path class="ah" d="M0,0 L8,4 L0,8 z"/></marker></defs>
@@ -868,12 +869,12 @@ docs/                          <span class="c">plan.md, project-progress.html, v
                 <rect class="n" x="182" y="122" width="118" height="56" rx="8"/><text class="m sm b" x="241" y="144">systemd</text><text class="m xs" x="241" y="162">project · jobs · timers</text>
               </svg>
             </figure>
-            <p>The engine sends shell commands over SSH and reads the text that comes back. Best when the features stay small.</p>
+            <p>The engine sends shell commands over SSH and reads the text that comes back. Shipdeck used this first, but one path and the other could see different tools.</p>
           </div>
           <div class="way pick">
             <h4>On-demand agent <small>chosen</small></h4>
             <figure class="art">
-              <svg viewBox="0 0 320 200" role="img" aria-label="The engine installs the agent and talks to it with JSON messages over SSH; the agent runs as you and exits after; systemd runs the project and jobs.">
+              <svg viewBox="0 0 320 200" role="img" aria-label="The engine installs the agent and talks to it with JSON messages over SSH; the agent runs as root through sudo and exits after; systemd runs the project and jobs.">
                 <defs><marker id="mk-w2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path class="ah" d="M0,0 L8,4 L0,8 z"/></marker></defs>
                 <rect class="n green" x="8" y="70" width="96" height="40" rx="10"/><text class="m b" x="56" y="95">engine</text>
                 <text class="m xs" x="56" y="126">your PC</text>
@@ -882,7 +883,7 @@ docs/                          <span class="c">plan.md, project-progress.html, v
                 <text class="m xs" x="137" y="104">JSON</text><text class="m xs" x="137" y="116">both ways</text>
                 <rect class="grp" x="170" y="8" width="142" height="184" rx="12"/>
                 <rect class="n" x="182" y="22" width="118" height="30" rx="8"/><text class="m sm" x="241" y="42">sshd</text>
-                <rect class="n orange" x="182" y="64" width="118" height="44" rx="8"/><text class="m sm b" x="241" y="83">shipdeck-agent</text><text class="m xs" x="241" y="99">runs as you · exits after</text>
+                <rect class="n orange" x="182" y="64" width="118" height="44" rx="8"/><text class="m sm b" x="241" y="83">shipdeck-agent</text><text class="m xs" x="241" y="99">root via sudo · exits after</text>
                 <rect class="n" x="182" y="122" width="118" height="56" rx="8"/><text class="m sm b" x="241" y="144">systemd</text><text class="m xs" x="241" y="162">project · jobs · timers</text>
               </svg>
             </figure>

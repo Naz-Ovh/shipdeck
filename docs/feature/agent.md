@@ -91,7 +91,7 @@ connections coordinate through the lock; the second reuses the first result.
 
 ## What the agent does
 
-All of these are typed requests; no request carries a shell line.
+All of these are typed requests; only `agent/run_command` carries shell text, for deploy-file `server:` commands.
 
 | Area | Operation |
 | --- | --- |
@@ -106,17 +106,22 @@ All of these are typed requests; no request carries a shell line.
 | Locks | Hold one project lock per SSH session with an OS file lock and a private token. |
 | Events | Append numbered events to the SSH user's `/var/lib/shipdeck/users/<user>/state.db`; read a page after a cursor, or a project's newest page. |
 | Cleanup | Remove exactly the paths `work/get` reported, only after the user approves them. |
+| Commands | Run `server:` commands from the deploy file in the user's login environment, streaming output and holding the command lease. |
+| Health and host | Fetch health URLs and probe services as the execution user; create the app folder, install systemd units, retire old processes and read static status. |
+| Facts | Read server facts and tool paths from the login environment. |
 
-The engine still contains the older SSH command paths, but a connection now
-fails when agent preparation fails. A plain SSH connection is not used to bypass
-an incompatible or broken agent.
+Every server step is an agent request. The engine opens SSH only to install,
+start and stream to the agent, and a connection fails when agent preparation
+fails. A plain SSH connection is not used to bypass an incompatible or broken
+agent.
 
 ## Safety rules
 
 Remote code execution is the risk to design out, not a feature to add.
 
-- There is no generic "run this string" request. The agent accepts typed
-  operations only.
+- The agent accepts typed operations only. The one request with shell text is
+  `agent/run_command`, for the shell-by-design `server:` commands in a deploy
+  file.
 - Every value is checked before it reaches a path or a command: names, ports,
   domains, service names.
 - Paths stay under a fixed root. `..`, absolute escapes and symlink escapes are
@@ -129,7 +134,8 @@ Remote code execution is the risk to design out, not a feature to add.
 - App archives must remain inside their intended release. The agent keeps the
   path, archive, symlink, mode, entry and size checks under root.
 - Your server commands from the deploy file remain the one shell exception,
-  because their contract is a shell line. They run as the deploy user.
+  because their contract is a shell line. They run as the deploy user through
+  `agent/run_command` in that user's login environment.
 - shipdeck never asks for a sudo password and never changes the server's sudo
   rules. The account must already be root or have password-free sudo.
 - An interrupted upload is bounded: a dead receiver cannot make the engine wait
@@ -162,8 +168,11 @@ the newest ones with `work`.
 A dropped connection during preparation leaves the live release unchanged. A
 dropped connection during activation is reported as a failure, never as
 success. On reconnect, `shipdeck work` shows the actual `current`, the service
-state, unfinished paths, and a warning when the last activation event was a
-switch or restart with no health pass after it. It does not guess.
+state, unfinished paths, and a warning when a switch is still unconfirmed. A
+passed health step records `health_passed`, and `deploy_completed`,
+`rollback_completed` and `activation_verified` also confirm a switch. The next
+deploy checks an unconfirmed release once and clears the warning only when it
+is live, active and healthy. It does not guess.
 
 ## Steps
 
@@ -195,9 +204,8 @@ switch or restart with no health pass after it. It does not guess.
 
 ## Open points
 
-- **Plain SSH path.** It is no longer used to bypass an agent failure. The old
-  code remains for the legacy internal paths but a connection requires the
-  agent.
+- **Plain SSH path.** It is gone. Every connection requires the agent; the
+  engine does not keep an SSH command fallback.
 - **32-bit ARM.** No release build yet. The engine names the CPU and stops
   instead of installing a binary that cannot run.
 - **Releases.** The agent artifacts must be in the release that carries this

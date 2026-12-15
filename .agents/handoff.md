@@ -1,5 +1,38 @@
 # Handoff
 
+## The agent owns every server command — 2026-12-16
+
+The engine now does only local work plus installing, starting and talking to
+the agent. Every server step is a typed agent message; no SSH script fallback
+remains outside `crates/engine/src/agent/` and `crates/engine/src/ssh/`.
+`crates/engine/src/remote/` is a thin layer over agent messages. Deploy and
+TUI/CLI now use the same service, status, logs and facts paths. `shipdeck tree`
+runs without server details. Health fetch and probe run in the agent, and the
+unconfirmed-switch warning is fixed by `health_passed`, `deploy_completed`,
+`rollback_completed` and `activation_verified`, with a one-time check on the
+next deploy.
+
+Protocol version is `4`. New messages: `agent/run_command` with
+`agent/command_line`, `agent/command_ended` and `agent/command_lease`;
+`agent/health_fetch` and `agent/health_probe`; `agent/create_app_dir`,
+`agent/install_unit`, `agent/retire_process` and `agent/static_status`.
+`agent/hello` carries `shell_env`, and each execution user's own login shell
+(`getent passwd`, `-i -l`, stdin closed, 20 s limit) is captured once per
+connection with a plain-environment fallback whose reason goes to stderr,
+`/var/lib/shipdeck/agent.log` and `server_facts` notes. The command lease is
+`.shipdeck.command` with the token in `SHIPDECK_COMMAND_LEASE`.
+
+Docs updated: `docs/code/agent.md`, `docs/code/remote.md`,
+`docs/feature/agent.md`, `docs/project-progress.html` (row `p3a5`),
+`docs/visual/Plan/spec.html` and this handoff. Each phase has its own commit on `config-v2`.
+
+Checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
+and `cargo test --workspace` all pass.
+
+Open: a live test on a disposable server with PM2 installed through nvm in
+`~/.bashrc`; publishing `v0.10.0`; `crates/engine/src/config/load_tests.rs`
+is at 797 lines, near the 800-line cap.
+
 ## Server setup removed — 2026-11-12
 
 Owner's rule: any SSH user may log in, root included, but it must become root
