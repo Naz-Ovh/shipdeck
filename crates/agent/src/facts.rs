@@ -35,6 +35,89 @@ fn collect(
     login_env: &crate::login_env::LoginEnv,
     request: &ServerFactsRequest,
 ) -> Result<ServerFacts> {
+    let root = checked_root(request)?;
+    let host = host_facts(request)?;
+    let user = if request.user.is_empty() {
+        crate::owner::operator()?.name
+    } else {
+        request.user.clone()
+    };
+    let login = crate::identity::resolve(login_env, &user)?;
+    let facts = shell_facts(&login, request, root)?;
+
+    let manager = request.service.as_ref().map(|service| service.manager);
+    let systemd = facts.get("active");
+    let active = active_state(&login, request, &systemd)?;
+    let arch = {
+        let found = facts.get("arch");
+        if found.is_empty() {
+            std::env::consts::ARCH.to_string()
+        } else {
+            found
+        }
+    };
+    let glibc = facts.get("glibc");
+    let glibc = (!glibc.is_empty()).then_some(glibc);
+    let current_raw = facts.get("current");
+    let current = if current_raw.is_empty() {
+        None
+    } else {
+        Some(
+            current_raw
+                .rsplit('/')
+                .next()
+                .unwrap_or(&current_raw)
+                .to_string(),
+        )
+    };
+    let manifest = facts.get("manifest");
+    let content = content(&manifest);
+    let free_bytes = facts
+        .get("free_kb")
+        .parse::<u64>()
+        .ok()
+        .and_then(|kb| kb.checked_mul(1024));
+    let pm2_version = (manager == Some(AgentManager::Pm2)).then(|| facts.get("pm2"));
+    let mut notes = Vec::new();
+    let tools = installed_tools(&login, request, &mut notes);
+    Ok(ServerFacts {
+        os: host.os,
+        kernel: host.kernel,
+        arch,
+        cpu_count: u32::try_from(std::thread::available_parallelism()?.get())?,
+        memory_total: host.memory_total,
+        memory_available: host.memory_available,
+        disk_total: host.disk_total,
+        disk_available: host.disk_available,
+        disk_path: host.disk_path,
+        uptime_seconds: host.uptime_seconds,
+        tools,
+        notes,
+        agent_version: env!("CARGO_PKG_VERSION").to_string(),
+        glibc,
+        dir_exists: facts.get("dir") == "yes",
+        dir_writable: facts.get("writable") == "yes",
+        free_bytes,
+        current,
+        content,
+        active,
+        systemd,
+        pm2_version,
+    })
+}
+
+struct HostFacts {
+    os: String,
+    kernel: String,
+    memory_total: u64,
+    memory_available: u64,
+    uptime_seconds: u64,
+    disk_path: String,
+    disk_total: u64,
+    disk_available: u64,
+}
+
+fn checked_root(request: &ServerFactsRequest) -> Result<&str> {
     if std::env::consts::OS != "linux" || !Path::new(&request.disk_path).is_absolute() {
         bail!("server facts require Linux and an absolute disk path");
     }
@@ -50,6 +133,10 @@ fn collect(
     if !Path::new(root).is_absolute() {
         bail!("deployment root must be absolute");
     }
+    Ok(root)
+}
+
+fn host_facts(request: &ServerFactsRequest) -> Result<HostFacts> {
     let os_release = std::fs::read_to_string("/etc/os-release").context("reading Linux version")?;
     let os = os_name(&os_release)?.to_string();
     let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease")
@@ -75,69 +162,68 @@ fn collect(
         .context("disk path is not UTF-8")?
         .to_string();
     let (disk_total, disk_available) = disk(&disk_path)?;
+    Ok(HostFacts {
+        os,
+        kernel,
+        memory_total,
+        memory_available,
+        uptime_seconds,
+        disk_path,
+        disk_total,
+        disk_available,
+    })
+}
 
-    let user = if request.user.is_empty() {
-        crate::owner::operator()?.name
-    } else {
-        request.user.clone()
-    };
-    let login = crate::identity::resolve(login_env, &user)?;
+struct ShellFacts {
+    values: BTreeMap<String, String>,
+}
+
+impl ShellFacts {
+    fn get(&self, key: &str) -> String {
+        self.values.get(key).map_or_else(String::new, Clone::clone)
+    }
+}
+
+fn shell_facts(
+    login: &crate::identity::Login,
+    request: &ServerFactsRequest,
+    root: &str,
+) -> Result<ShellFacts> {
     let script = facts_script(root, request.service.as_ref());
-    let output = run_script(&login, &script)?;
+    let output = run_script(login, &script)?;
     let text = String::from_utf8_lossy(&output.stdout);
-    let values: Vec<(&str, &str)> = text
-        .lines()
-        .filter_map(|line| line.split_once('='))
-        .collect();
-    let get = |key: &str| {
+    let mut values = BTreeMap::new();
+    for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
         values
-            .iter()
-            .find(|(name, _)| *name == key)
-            .map_or_else(String::new, |(_, value)| value.trim().to_string())
-    };
+            .entry(key.to_string())
+            .or_insert_with(|| value.trim().to_string());
+    }
+    Ok(ShellFacts { values })
+}
 
-    let manager = request.service.as_ref().map(|service| service.manager);
-    let systemd = get("active");
-    let active = match manager {
-        None => "static".to_string(),
-        Some(AgentManager::Systemd) => systemd.clone(),
+fn active_state(
+    login: &crate::identity::Login,
+    request: &ServerFactsRequest,
+    systemd: &str,
+) -> Result<String> {
+    match request.service.as_ref().map(|service| service.manager) {
+        None => Ok("static".to_string()),
+        Some(AgentManager::Systemd) => Ok(systemd.to_string()),
         Some(AgentManager::Pm2) => {
             let app = request
                 .service
                 .as_ref()
                 .map_or("", |service| service.service.as_str());
-            pm2_active(&login, app)?
+            pm2_active(login, app)
         }
-    };
-    let arch = {
-        let found = get("arch");
-        if found.is_empty() {
-            std::env::consts::ARCH.to_string()
-        } else {
-            found
-        }
-    };
-    let glibc = get("glibc");
-    let glibc = (!glibc.is_empty()).then_some(glibc);
-    let current_raw = get("current");
-    let current = if current_raw.is_empty() {
-        None
-    } else {
-        Some(
-            current_raw
-                .rsplit('/')
-                .next()
-                .unwrap_or(&current_raw)
-                .to_string(),
-        )
-    };
-    let manifest = get("manifest");
-    let content = content(&manifest);
-    let free_bytes = get("free_kb")
-        .parse::<u64>()
-        .ok()
-        .and_then(|kb| kb.checked_mul(1024));
-    let pm2_version = (manager == Some(AgentManager::Pm2)).then(|| get("pm2"));
+    }
+}
+
+fn installed_tools(
+    login: &crate::identity::Login,
+    request: &ServerFactsRequest,
+    notes: &mut Vec<String>,
+) -> BTreeMap<String, Option<String>> {
     let names = if request.tools.is_empty() {
         DEFAULT_TOOLS
             .iter()
@@ -146,7 +232,6 @@ fn collect(
     } else {
         request.tools.clone()
     };
-    let mut notes = Vec::new();
     let paths: Vec<PathBuf> = match login.env.get("PATH") {
         Some(path) if !path.is_empty() => std::env::split_paths(path.as_str()).collect(),
         _ => {
@@ -161,30 +246,7 @@ fn collect(
             "{reason}; installed tools were checked with a plain environment"
         ));
     }
-    Ok(ServerFacts {
-        os,
-        kernel,
-        arch,
-        cpu_count: u32::try_from(std::thread::available_parallelism()?.get())?,
-        memory_total,
-        memory_available,
-        disk_total,
-        disk_available,
-        disk_path,
-        uptime_seconds,
-        tools,
-        notes,
-        agent_version: env!("CARGO_PKG_VERSION").to_string(),
-        glibc,
-        dir_exists: get("dir") == "yes",
-        dir_writable: get("writable") == "yes",
-        free_bytes,
-        current,
-        content,
-        active,
-        systemd,
-        pm2_version,
-    })
+    tools
 }
 
 /// The shell facts collected as the execution user.

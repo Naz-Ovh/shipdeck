@@ -153,8 +153,7 @@ impl Lines {
         let detail = step
             .detail
             .as_ref()
-            .map(|d| format!("  {d}"))
-            .unwrap_or_default();
+            .map_or_else(String::new, |d| format!("  {d}"));
         match step.state {
             StepState::Pending => None,
             StepState::Running => {

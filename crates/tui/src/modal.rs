@@ -362,8 +362,7 @@ fn confirm_control(app: &App, index: usize, action: Control) -> Dialog {
     let deployable = &app.deployables[index];
     let process = deployable
         .first_process()
-        .map(|app| deployable.process_name(app))
-        .unwrap_or_default();
+        .map_or_else(String::new, |app| deployable.process_name(app));
     let verb = action.verb();
     let what = match action {
         Control::Stop => {
@@ -432,7 +431,7 @@ fn confirm_rollback(
     current: Option<&str>,
 ) -> Dialog {
     let deployable = &app.deployables[index];
-    let tag = |id: &str| ReleaseName::parse(id).map(|n| n.tag()).unwrap_or_default();
+    let tag = |id: &str| ReleaseName::parse(id).map_or_else(String::new, |n| n.tag());
     let mut lines = vec![
         Line::from(Span::styled(
             deployable.name().to_string(),

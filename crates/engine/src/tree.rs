@@ -330,7 +330,7 @@ fn label_of(node: &Node, path: &str) -> String {
     if path.starts_with(".shipdeck/") {
         return String::new();
     }
-    node.origin.as_ref().map(Origin::label).unwrap_or_default()
+    node.origin.as_ref().map_or_else(String::new, Origin::label)
 }
 
 fn label_of_dir(node: &Node, path: &str, plan: &Plan) -> String {
@@ -346,8 +346,7 @@ fn label_of_dir(node: &Node, path: &str, plan: &Plan) -> String {
     plan.entries
         .iter()
         .find(|entry| entry.path.starts_with(&prefix) && !matches!(entry.origin, Origin::Generated))
-        .map(|entry| entry.origin.label())
-        .unwrap_or_default()
+        .map_or_else(String::new, |entry| entry.origin.label())
 }
 
 fn files_below(node: &Node) -> usize {

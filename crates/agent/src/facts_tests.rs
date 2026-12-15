@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::{content, facts_script, memory_bytes, os_name, parse_disk, quote};
 use shipdeck_protocol::message::agent::{AgentManager, AgentService};
 
@@ -49,7 +51,7 @@ fn quotes_paths_and_shows_pm2_only_for_pm2() {
         manager: AgentManager::Pm2,
         pm2_file: ".shipdeck/app.pm2.json".into(),
         user: "deploy".into(),
-        env: Default::default(),
+        env: BTreeMap::new(),
         env_file: None,
     };
     let script = facts_script("/opt/app", Some(&service));

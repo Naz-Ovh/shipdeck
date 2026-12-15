@@ -11,7 +11,7 @@ const UNIT_DIR: &str = "/etc/systemd/system";
 /// The largest unit file accepted.
 const MAX_UNIT_BYTES: usize = 1024 * 1024;
 
-/// The engine's unit-name rule, from config::is_unit_name.
+/// The engine's unit-name rule, from `config::is_unit_name`.
 pub(crate) fn is_unit_name(name: &str) -> bool {
     !name.is_empty()
         && name

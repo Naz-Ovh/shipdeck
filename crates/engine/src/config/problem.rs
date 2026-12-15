@@ -193,8 +193,7 @@ pub fn render(files: &[FileProblems], base: &Path, color: bool, outcome: &str) -
     let heading = if files.len() == 1 {
         let name = files
             .first()
-            .map(|file| short_name(&file.path))
-            .unwrap_or_default();
+            .map_or_else(String::new, |file| short_name(&file.path));
         format!("{outcome}: {problems_text} in {name}")
     } else {
         format!("{outcome}: {problems_text} in {} files", files.len())
@@ -207,8 +206,7 @@ pub fn render(files: &[FileProblems], base: &Path, color: bool, outcome: &str) -
         let lines: Vec<&str> = file
             .source
             .as_deref()
-            .map(|s| s.lines().collect())
-            .unwrap_or_default();
+            .map_or_else(Vec::new, |s| s.lines().collect());
         for (index, problem) in file.problems.iter().enumerate() {
             if index > 0 {
                 out.push('\n');
@@ -223,8 +221,7 @@ pub fn render(files: &[FileProblems], base: &Path, color: bool, outcome: &str) -
 fn short_name(path: &Path) -> String {
     let file = path
         .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     match path.parent().and_then(Path::file_name) {
         Some(folder) => format!("{}/{file}", folder.to_string_lossy()),
         None => file,

@@ -429,9 +429,8 @@ impl<'s> Walk<'s> {
                     out.insert(key.text.clone(), json);
                 }
             } else {
-                let known: Vec<&str> = properties
-                    .map(|p| p.keys().map(String::as_str).collect())
-                    .unwrap_or_default();
+                let known: Vec<&str> =
+                    properties.map_or_else(Vec::new, |p| p.keys().map(String::as_str).collect());
                 self.problems.push(unknown_key(path, &known, key.span));
             }
             path.pop();
@@ -560,11 +559,9 @@ fn choice_help(walk: &Walk, choices: &[Json]) -> String {
         .map(|c| walk.resolve(c))
         .filter_map(|c| {
             let name = c.get("const").and_then(Json::as_str)?;
-            let about = c
-                .get("description")
-                .and_then(Json::as_str)
-                .map(|d| d.split(". ").next().unwrap_or(d).trim_end_matches('.'))
-                .unwrap_or_default();
+            let about = c.get("description").and_then(Json::as_str).map_or("", |d| {
+                d.split(". ").next().unwrap_or(d).trim_end_matches('.')
+            });
             let mut chars = about.chars();
             let about = match chars.next() {
                 Some(first) => first.to_lowercase().chain(chars).collect(),
@@ -577,7 +574,7 @@ fn choice_help(walk: &Walk, choices: &[Json]) -> String {
 }
 
 fn unknown_key(path: &[String], known: &[&str], at: Span) -> Problem {
-    let key = path.last().map(String::as_str).unwrap_or_default();
+    let key = path.last().map_or("", String::as_str);
     let parent = dotted(&path[..path.len() - 1]);
     let full = dotted(path);
     let mut problem = Problem::new(format!("unknown key `{full}`"))

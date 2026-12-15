@@ -435,8 +435,7 @@ impl Deployment {
     #[must_use]
     pub fn app_env(&self, app: &str) -> BTreeMap<String, String> {
         self.process(app)
-            .map(|process| process.env.clone())
-            .unwrap_or_default()
+            .map_or_else(BTreeMap::new, |process| process.env.clone())
     }
 
     /// The placeholders' values for one release and app.

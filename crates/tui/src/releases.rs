@@ -124,7 +124,7 @@ fn row(entry: &ReleaseEntry) -> Row<'static> {
         ),
         None => ("–".into(), "–".into(), "–".into()),
     };
-    let size = entry.size_bytes.map(human::bytes).unwrap_or_default();
+    let size = entry.size_bytes.map_or_else(String::new, human::bytes);
     let place = match (entry.current, entry.kind, entry.name.is_some()) {
         (true, _, _) => theme::badge("LIVE", OK),
         (_, _, false) => Span::styled("not ours", theme::faint()),
@@ -155,8 +155,7 @@ fn row(entry: &ReleaseEntry) -> Row<'static> {
             entry
                 .manifest
                 .as_ref()
-                .map(|m| m.deployed_by.clone())
-                .unwrap_or_default(),
+                .map_or_else(String::new, |m| m.deployed_by.clone()),
             theme::muted(),
         )),
     ])

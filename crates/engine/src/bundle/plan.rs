@@ -623,8 +623,7 @@ impl Walk<'_> {
         for child in children {
             let name = child
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
             if name == ".git" {
                 continue;
             }
@@ -702,8 +701,7 @@ fn walk_direct(root: &Path) -> Result<Vec<Found>> {
     } else {
         let name = root
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         if let Some((kind, size, mode)) = found_kind(root, &meta, &name)? {
             items.push(Found {
                 path: name,
@@ -726,8 +724,7 @@ fn walk_direct_in(root: &Path, dir: &Path, items: &mut Vec<Found>) -> Result<()>
     for child in children {
         let name = child
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         if name == ".git" {
             continue;
         }

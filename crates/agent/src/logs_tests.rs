@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::{LineBuffer, MAX_LINE, command};
 use shipdeck_protocol::message::agent::{AgentLogsFollow, AgentManager, AgentService};
 
@@ -9,7 +11,7 @@ fn systemd_request(follow: bool) -> AgentLogsFollow {
             manager: AgentManager::Systemd,
             pm2_file: String::new(),
             user: "deploy".into(),
-            env: Default::default(),
+            env: BTreeMap::new(),
             env_file: None,
         },
         lines: 30,

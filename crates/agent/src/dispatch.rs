@@ -34,12 +34,68 @@ pub(crate) async fn request(
         return Ok(false);
     }
     match method {
-        HELLO => return hello(connection, id, params, login_env),
-        PING => connection.answer(id, &AgentPing {})?,
+        HELLO | PING | SHUTDOWN => return session(connection, id, method, params, login_env),
+        EVENT_APPEND | EVENTS_AFTER | EVENTS_RECENT | INSPECT_WORK | LINK_SHARED
+        | RELEASES_LIST | RELEASE_FILES | RELEASE_CONTENTS | RELEASE_READ_FILE | RELEASE_DROP
+        | BACKUP_CREATE | BACKUP_RESTORE | HEALTH_FETCH | HEALTH_PROBE | CLEANUP_WORK
+        | DISCARD_RELEASE | SERVER_FACTS | UNPACK_RELEASE | PREPARE_PROJECT | CREATE_APP_DIR
+        | INSTALL_UNIT | RETIRE_PROCESS | STATIC_STATUS | SWITCH_RELEASE | HASH_CURRENT => {
+            operations(connection, id, method, params, login_env).await?;
+        }
+        SERVICE_STATUS | SERVICE_CONTROL => {
+            service(connection, id, method, params, login_env).await?;
+        }
+        LOGS_FOLLOW | LOGS_STOP => {
+            log_requests(connection, id, method, params, login_env, logs).await?;
+        }
+        RUN_COMMAND | COMMAND_LEASE => {
+            command_requests(connection, id, method, params, login_env, commands).await?;
+        }
+        LOCK_PROJECT => lock_operation(connection, locks, id, params, true)?,
+        UNLOCK_PROJECT => lock_operation(connection, locks, id, params, false)?,
+        UPLOAD_PREPARE => upload(connection, id, params, locks).await?,
+        _ => connection.answer_error(
+            id,
+            ErrorObject::new(
+                code::METHOD_NOT_FOUND,
+                format!("this agent has no method {method:?}"),
+            ),
+        )?,
+    }
+    Ok(false)
+}
+
+/// Handshake, ping and shutdown requests.
+fn session(
+    connection: &Handle,
+    id: Id,
+    method: &str,
+    params: Value,
+    login_env: &crate::login_env::LoginEnv,
+) -> Result<bool> {
+    match method {
+        HELLO => hello(connection, id, params, login_env),
+        PING => {
+            connection.answer(id, &AgentPing {})?;
+            Ok(false)
+        }
         SHUTDOWN => {
             connection.answer(id, &AgentShutdown {})?;
-            return Ok(true);
+            Ok(true)
         }
+        _ => Ok(false),
+    }
+}
+
+/// State, files, releases, backup, health, cleanup, hosting and project requests.
+async fn operations(
+    connection: &Handle,
+    id: Id,
+    method: &str,
+    params: Value,
+    login_env: &crate::login_env::LoginEnv,
+) -> Result<()> {
+    match method {
         EVENT_APPEND => operation(connection, id, params, crate::state::append).await?,
         EVENTS_AFTER => operation(connection, id, params, crate::state::after).await?,
         EVENTS_RECENT => operation(connection, id, params, crate::state::recent).await?,
@@ -68,6 +124,46 @@ pub(crate) async fn request(
         }
         BACKUP_CREATE => operation(connection, id, params, crate::backup::create).await?,
         BACKUP_RESTORE => operation(connection, id, params, crate::backup::restore).await?,
+        HEALTH_FETCH => {
+            environment_operation(connection, id, params, login_env, crate::health::fetch).await?;
+        }
+        HEALTH_PROBE => {
+            environment_operation(connection, id, params, login_env, crate::health::probe).await?;
+        }
+        CLEANUP_WORK => operation(connection, id, params, crate::cleanup::cleanup).await?,
+        DISCARD_RELEASE => operation(connection, id, params, crate::cleanup::discard).await?,
+        SERVER_FACTS => {
+            environment_operation(connection, id, params, login_env, crate::facts::read).await?;
+        }
+        UNPACK_RELEASE => operation(connection, id, params, crate::unpack::unpack).await?,
+        PREPARE_PROJECT => operation(connection, id, params, crate::project::prepare).await?,
+        CREATE_APP_DIR => operation(connection, id, params, crate::host::create_app_dir).await?,
+        INSTALL_UNIT => operation(connection, id, params, crate::unit::install).await?,
+        RETIRE_PROCESS => {
+            environment_operation(connection, id, params, login_env, crate::retire::retire).await?;
+        }
+        STATIC_STATUS => operation(connection, id, params, crate::host::static_status).await?,
+        SWITCH_RELEASE => operation(connection, id, params, crate::project::switch).await?,
+        HASH_CURRENT => {
+            operation(connection, id, params, |asked: HashCurrent| async move {
+                crate::files::hash_current(&asked).await
+            })
+            .await?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Service status and control requests.
+async fn service(
+    connection: &Handle,
+    id: Id,
+    method: &str,
+    params: Value,
+    login_env: &crate::login_env::LoginEnv,
+) -> Result<()> {
+    match method {
         SERVICE_STATUS => {
             environment_operation(connection, id, params, login_env, crate::service::status)
                 .await?;
@@ -89,14 +185,21 @@ pub(crate) async fn request(
                     .answer_error(id, ErrorObject::new(code::INVALID_PARAMS, err.to_string()))?;
             }
         },
-        HEALTH_FETCH => {
-            environment_operation(connection, id, params, login_env, crate::health::fetch).await?;
-        }
-        HEALTH_PROBE => {
-            environment_operation(connection, id, params, login_env, crate::health::probe).await?;
-        }
-        CLEANUP_WORK => operation(connection, id, params, crate::cleanup::cleanup).await?,
-        DISCARD_RELEASE => operation(connection, id, params, crate::cleanup::discard).await?,
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Log following and stopping requests.
+async fn log_requests(
+    connection: &Handle,
+    id: Id,
+    method: &str,
+    params: Value,
+    login_env: &crate::login_env::LoginEnv,
+    logs: &crate::logs::Logs,
+) -> Result<()> {
+    match method {
         LOGS_FOLLOW => match serde_json::from_value(params) {
             Ok(asked) => match logs.follow(connection, login_env, &asked) {
                 Ok(result) => connection.answer(id, &result)?,
@@ -122,6 +225,21 @@ pub(crate) async fn request(
             )
             .await?;
         }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Long-running command start and lease requests.
+async fn command_requests(
+    connection: &Handle,
+    id: Id,
+    method: &str,
+    params: Value,
+    login_env: &crate::login_env::LoginEnv,
+    commands: &crate::run_command::RunCommands,
+) -> Result<()> {
+    match method {
         RUN_COMMAND => match serde_json::from_value::<AgentRunCommand>(params) {
             Ok(asked) => match commands.start(connection, login_env, &asked) {
                 Ok(result) => connection.answer(id, &result)?,
@@ -144,36 +262,9 @@ pub(crate) async fn request(
             )
             .await?;
         }
-        SERVER_FACTS => {
-            environment_operation(connection, id, params, login_env, crate::facts::read).await?;
-        }
-        UNPACK_RELEASE => operation(connection, id, params, crate::unpack::unpack).await?,
-        LOCK_PROJECT => lock_operation(connection, locks, id, params, true)?,
-        UNLOCK_PROJECT => lock_operation(connection, locks, id, params, false)?,
-        PREPARE_PROJECT => operation(connection, id, params, crate::project::prepare).await?,
-        CREATE_APP_DIR => operation(connection, id, params, crate::host::create_app_dir).await?,
-        INSTALL_UNIT => operation(connection, id, params, crate::unit::install).await?,
-        RETIRE_PROCESS => {
-            environment_operation(connection, id, params, login_env, crate::retire::retire).await?;
-        }
-        STATIC_STATUS => operation(connection, id, params, crate::host::static_status).await?,
-        SWITCH_RELEASE => operation(connection, id, params, crate::project::switch).await?,
-        HASH_CURRENT => {
-            operation(connection, id, params, |asked: HashCurrent| async move {
-                crate::files::hash_current(&asked).await
-            })
-            .await?;
-        }
-        UPLOAD_PREPARE => upload(connection, id, params, locks).await?,
-        _ => connection.answer_error(
-            id,
-            ErrorObject::new(
-                code::METHOD_NOT_FOUND,
-                format!("this agent has no method {method:?}"),
-            ),
-        )?,
+        _ => {}
     }
-    Ok(false)
+    Ok(())
 }
 
 /// Checks the upload's token against the connection's lock, then reserves it.

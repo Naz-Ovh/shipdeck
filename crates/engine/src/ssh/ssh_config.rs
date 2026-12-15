@@ -187,16 +187,16 @@ fn include_files(pattern: &str, home: &Path) -> Vec<PathBuf> {
     };
     let name = path
         .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     if !name.contains(['*', '?']) {
         return vec![path];
     }
     let Some(dir) = path.parent() else {
         return Vec::new();
     };
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|entries| {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).map_or_else(
+        |_| Vec::new(),
+        |entries| {
             entries
                 .filter_map(|e| e.ok().map(|e| e.path()))
                 .filter(|p| {
@@ -205,8 +205,8 @@ fn include_files(pattern: &str, home: &Path) -> Vec<PathBuf> {
                             .is_some_and(|n| wildcard(&name, &n.to_string_lossy()))
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        },
+    );
     files.sort();
     files
 }

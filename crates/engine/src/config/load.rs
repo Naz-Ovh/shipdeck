@@ -113,52 +113,7 @@ impl Root {
         let from = path
             .parent()
             .map_or_else(|| folder.to_path_buf(), Path::to_path_buf);
-        let mut found = Vec::new();
-        let mut deploys = BTreeMap::new();
-        for (name, entry) in &file.deploys {
-            let at = &["deploys", name.as_str()];
-            if !is_deploy_name(name) {
-                found.push(
-                    Problem::new(format!("deploy name {name:?} is not a deploy name"))
-                        .at(node.key_span(at))
-                        .label("not allowed")
-                        .help("letters, digits, `-` and `_`"),
-                );
-                continue;
-            }
-            match entry {
-                DeployEntry::File(written) => {
-                    if !is_deploy_file(written) {
-                        found.push(
-                            Problem::new(format!("{written:?} does not end in .yaml or .yml"))
-                                .at(node.span_of(at))
-                                .label("not a deploy file")
-                                .help("a deploy file's name ends in .yaml or .yml"),
-                        );
-                        continue;
-                    }
-                    let file = paths::local(&from, &from, written);
-                    if !file.is_file() {
-                        found.push(
-                            Problem::new(format!("{} does not exist", file.display()))
-                                .at(node.span_of(at))
-                                .label("no such file"),
-                        );
-                        continue;
-                    }
-                    deploys.insert(name.clone(), Deploy::File(file));
-                }
-                DeployEntry::InPlace(deploy) => {
-                    found.extend(check_in_place(
-                        deploy,
-                        &node,
-                        at,
-                        missing.get(name).copied(),
-                    ));
-                    deploys.insert(name.clone(), Deploy::InPlace(deploy.clone()));
-                }
-            }
-        }
+        let (found, deploys) = collect_deploys(&file.deploys, &node, &missing, &from);
         if !found.is_empty() {
             return Err(problems(found));
         }
@@ -187,6 +142,57 @@ impl Root {
             )),
         }
     }
+}
+
+/// Checks each deploy entry and loads the deploy files it names.
+fn collect_deploys(
+    entries: &BTreeMap<String, DeployEntry>,
+    node: &yaml::Node,
+    missing: &BTreeMap<String, MissingServer>,
+    from: &Path,
+) -> (Vec<Problem>, BTreeMap<String, Deploy>) {
+    let mut found = Vec::new();
+    let mut deploys = BTreeMap::new();
+    for (name, entry) in entries {
+        let at = &["deploys", name.as_str()];
+        if !is_deploy_name(name) {
+            found.push(
+                Problem::new(format!("deploy name {name:?} is not a deploy name"))
+                    .at(node.key_span(at))
+                    .label("not allowed")
+                    .help("letters, digits, `-` and `_`"),
+            );
+            continue;
+        }
+        match entry {
+            DeployEntry::File(written) => {
+                if !is_deploy_file(written) {
+                    found.push(
+                        Problem::new(format!("{written:?} does not end in .yaml or .yml"))
+                            .at(node.span_of(at))
+                            .label("not a deploy file")
+                            .help("a deploy file's name ends in .yaml or .yml"),
+                    );
+                    continue;
+                }
+                let file = paths::local(from, from, written);
+                if !file.is_file() {
+                    found.push(
+                        Problem::new(format!("{} does not exist", file.display()))
+                            .at(node.span_of(at))
+                            .label("no such file"),
+                    );
+                    continue;
+                }
+                deploys.insert(name.clone(), Deploy::File(file));
+            }
+            DeployEntry::InPlace(deploy) => {
+                found.extend(check_in_place(deploy, node, at, missing.get(name).copied()));
+                deploys.insert(name.clone(), Deploy::InPlace(deploy.clone()));
+            }
+        }
+    }
+    (found, deploys)
 }
 
 /// The root file of `folder`: its one name, or the error that names both.

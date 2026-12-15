@@ -85,6 +85,17 @@ fn messages() -> Vec<(&'static str, Value)> {
 
 /// The agent's words, sent over its own SSH channel.
 fn agent_messages() -> Vec<(&'static str, Value)> {
+    let mut messages = agent_foundation_messages();
+    messages.extend(agent_service_messages());
+    messages.extend(agent_release_messages());
+    messages.extend(agent_log_messages());
+    messages.extend(agent_run_messages());
+    messages.extend(agent_state_messages());
+    messages
+}
+
+/// Health, handshake, project and work messages.
+fn agent_foundation_messages() -> Vec<(&'static str, Value)> {
     vec![
         ("AgentHealthFetch", schema_for::<AgentHealthFetch>()),
         ("AgentHealthResult", schema_for::<AgentHealthResult>()),
@@ -114,6 +125,12 @@ fn agent_messages() -> Vec<(&'static str, Value)> {
         ("WorkCleanupResult", schema_for::<WorkCleanupResult>()),
         ("EventsRead", schema_for::<EventsRead>()),
         ("EventsReadResult", schema_for::<EventsReadResult>()),
+    ]
+}
+
+/// Service installation and control messages.
+fn agent_service_messages() -> Vec<(&'static str, Value)> {
+    vec![
         ("AgentService", schema_for::<AgentService>()),
         ("AgentCreateAppDir", schema_for::<AgentCreateAppDir>()),
         ("AgentCommandOutput", schema_for::<AgentCommandOutput>()),
@@ -126,6 +143,12 @@ fn agent_messages() -> Vec<(&'static str, Value)> {
         ("AgentServiceControl", schema_for::<AgentServiceControl>()),
         ("AgentServiceLine", schema_for::<AgentServiceLine>()),
         ("AgentServiceEnded", schema_for::<AgentServiceEnded>()),
+    ]
+}
+
+/// Release inspection, linking and backup messages.
+fn agent_release_messages() -> Vec<(&'static str, Value)> {
+    vec![
         ("AgentReleases", schema_for::<AgentReleases>()),
         ("AgentReleasesRequest", schema_for::<AgentReleasesRequest>()),
         ("AgentRelease", schema_for::<AgentRelease>()),
@@ -140,11 +163,23 @@ fn agent_messages() -> Vec<(&'static str, Value)> {
         ("AgentBackupCreate", schema_for::<AgentBackupCreate>()),
         ("AgentBackupCreated", schema_for::<AgentBackupCreated>()),
         ("AgentBackupRestore", schema_for::<AgentBackupRestore>()),
+    ]
+}
+
+/// Log streaming messages.
+fn agent_log_messages() -> Vec<(&'static str, Value)> {
+    vec![
         ("AgentLogsFollow", schema_for::<AgentLogsFollow>()),
         ("AgentLogsView", schema_for::<AgentLogsView>()),
         ("AgentLogsStop", schema_for::<AgentLogsStop>()),
         ("AgentLogLine", schema_for::<AgentLogLine>()),
         ("AgentLogsEnded", schema_for::<AgentLogsEnded>()),
+    ]
+}
+
+/// Long-running command messages.
+fn agent_run_messages() -> Vec<(&'static str, Value)> {
+    vec![
         ("AgentRunCommand", schema_for::<AgentRunCommand>()),
         ("AgentRunView", schema_for::<AgentRunView>()),
         ("AgentCommandStream", schema_for::<AgentCommandStream>()),
@@ -155,6 +190,12 @@ fn agent_messages() -> Vec<(&'static str, Value)> {
             "AgentCommandLeaseStatus",
             schema_for::<AgentCommandLeaseStatus>(),
         ),
+    ]
+}
+
+/// State, event, inspection, hash and upload messages.
+fn agent_state_messages() -> Vec<(&'static str, Value)> {
+    vec![
         ("AgentCleanupWork", schema_for::<AgentCleanupWork>()),
         ("AgentCleaned", schema_for::<AgentCleaned>()),
         ("AgentDiscard", schema_for::<AgentDiscard>()),

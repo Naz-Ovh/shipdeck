@@ -72,8 +72,7 @@ fn operation_status(app: &App) -> Line<'static> {
     let slug = app
         .deployables
         .get(op.deployable)
-        .map(|d| d.slug.clone())
-        .unwrap_or_default();
+        .map_or_else(String::new, |d| d.slug.clone());
     let verb = match op.kind {
         OpKind::Deploy => "Deploying",
         OpKind::Rollback { .. } => "Rolling back",

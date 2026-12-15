@@ -31,8 +31,7 @@ pub async fn release_name_in(
         Some(file) => {
             let name = file
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             (read_version(file)?, name)
         }
         None => match latest_tag(dir).await {
@@ -61,8 +60,7 @@ pub async fn release_name_in(
 pub fn read_version(path: &Path) -> Result<String> {
     let name = path
         .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     match name.as_str() {
         "Cargo.toml" => cargo_version(path),
         "package.json" => {

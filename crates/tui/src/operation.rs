@@ -71,18 +71,14 @@ fn banner(frame: &mut Frame, area: Rect, app: &App, op: &Operation) {
             .right_aligned(),
         );
 
-    let release = op
-        .release
-        .as_deref()
-        .map(|id| {
-            let tag = ReleaseName::parse(id).map(|n| n.tag()).unwrap_or_default();
-            vec![
-                Span::styled("  release ", theme::faint()),
-                Span::styled(id.to_string(), Style::new().fg(VIOLET)),
-                Span::styled(format!("  {tag}"), theme::muted()),
-            ]
-        })
-        .unwrap_or_default();
+    let release = op.release.as_deref().map_or_else(Vec::new, |id| {
+        let tag = ReleaseName::parse(id).map_or_else(String::new, |n| n.tag());
+        vec![
+            Span::styled("  release ", theme::faint()),
+            Span::styled(id.to_string(), Style::new().fg(VIOLET)),
+            Span::styled(format!("  {tag}"), theme::muted()),
+        ]
+    });
     let first = Line::from(
         [
             vec![
@@ -240,7 +236,7 @@ fn steps(frame: &mut Frame, area: Rect, op: &Operation, tick: u64) {
                 StepState::Running => Style::new().fg(ACCENT),
                 _ => theme::muted(),
             };
-            let time = step.elapsed().map(human::duration).unwrap_or_default();
+            let time = step.elapsed().map_or_else(String::new, human::duration);
             Row::new(vec![
                 Cell::from(Line::from(vec![
                     theme::step_icon(step.state, tick),
@@ -397,7 +393,7 @@ fn focus(frame: &mut Frame, [title, gauge, amounts, label]: [Rect; 4], step: &St
         StepState::Done => OK,
         _ => ACCENT,
     };
-    let elapsed = step.elapsed().map(human::duration).unwrap_or_default();
+    let elapsed = step.elapsed().map_or_else(String::new, human::duration);
     frame.render_widget(
         Line::from(vec![
             theme::step_icon(step.state, tick),
