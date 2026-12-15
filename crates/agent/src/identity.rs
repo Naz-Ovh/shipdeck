@@ -3,8 +3,9 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -123,12 +124,24 @@ pub(crate) fn resolve(cache: &LoginEnv, name: &str) -> Result<Login> {
 /// Runs the account's shell as an interactive login shell and reads its
 /// exported environment, with stdin closed and a hard timeout.
 fn capture(account: &Account) -> Result<Environment, String> {
-    let base = plain_login(account);
-    let args = ["-i", "-l", "-c", crate::login_env::CAPTURE];
-    let mut command = command(&base, &account.shell, &args, &BTreeMap::new());
-    command.stdout(Stdio::piped()).stderr(Stdio::null());
+    let command = capture_command(account)?;
     let stdout = run_capture(command)?;
     crate::login_env::parse(&stdout)
+}
+
+/// Builds the login-shell capture command for this process identity.
+fn capture_command(account: &Account) -> Result<Command, String> {
+    capture_command_for(is_root(), account)
+}
+
+/// Builds the login-shell capture command without probing who the agent runs as.
+fn capture_command_for(root: bool, account: &Account) -> Result<Command, String> {
+    let base = plain_login(account);
+    let args = ["-i", "-l", "-c", crate::login_env::CAPTURE];
+    let mut command = command_for(root, &base, &account.shell, &args, &BTreeMap::new())
+        .map_err(|err| format!("could not start ({err})"))?;
+    command.stdout(Stdio::piped()).stderr(Stdio::null());
+    Ok(command)
 }
 
 /// The account with the plain environment, before its login shell is read.
@@ -237,13 +250,54 @@ fn timeout() -> String {
     format!("took more than {}s", crate::login_env::TIMEOUT.as_secs())
 }
 
+/// Finds `runuser` once per process, searching the agent's PATH before sbin.
+fn runuser() -> Result<PathBuf, String> {
+    static RUNUSER: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    RUNUSER
+        .get_or_init(|| find_runuser_in(&runuser_search_dirs()))
+        .clone()
+}
+
+/// The folders searched for `runuser`: the agent's PATH, then the sbin folders.
+fn runuser_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path).filter(|dir| dir.is_absolute()));
+    }
+    for dir in ["/usr/sbin", "/sbin"] {
+        let path = PathBuf::from(dir);
+        if !dirs.contains(&path) {
+            dirs.push(path);
+        }
+    }
+    dirs
+}
+
+/// Finds an executable `runuser` in the given folders, naming every path tried.
+fn find_runuser_in(dirs: &[PathBuf]) -> Result<PathBuf, String> {
+    let candidates: Vec<PathBuf> = dirs.iter().map(|dir| dir.join("runuser")).collect();
+    for candidate in &candidates {
+        if let Ok(metadata) = std::fs::metadata(candidate)
+            && crate::login_env::executable(&metadata)
+        {
+            return Ok(candidate.clone());
+        }
+    }
+    let tried = candidates
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(format!("runuser was not found; tried {tried}"))
+}
+
 /// Prepares a standard command that runs `program` as this user.
 pub(crate) fn command(
     login: &Login,
     program: &str,
     args: &[&str],
     extra: &BTreeMap<String, String>,
-) -> Command {
+) -> Result<Command> {
     command_for(is_root(), login, program, args, extra)
 }
 
@@ -254,7 +308,7 @@ fn command_for(
     program: &str,
     args: &[&str],
     extra: &BTreeMap<String, String>,
-) -> Command {
+) -> Result<Command> {
     let mut environment = login.env.clone();
     for (key, value) in extra {
         if key != "HOME" && key != "PM2_HOME" {
@@ -262,7 +316,8 @@ fn command_for(
         }
     }
     let mut command = if root {
-        let mut command = Command::new("runuser");
+        let runuser = runuser().map_err(anyhow::Error::msg)?;
+        let mut command = Command::new(runuser);
         command.args(["-u", login.account.name.as_str(), "-m", "--"]);
         command.env_clear();
         command.envs(&environment);
@@ -277,7 +332,7 @@ fn command_for(
         command
     };
     command.stdin(Stdio::null());
-    command
+    Ok(command)
 }
 
 /// Whether this process is root. When it is not, the identity must be its own.

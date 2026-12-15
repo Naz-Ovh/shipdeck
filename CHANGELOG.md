@@ -121,6 +121,11 @@
 
 ### Fixed
 
+- **Root logins on Debian and Ubuntu.** An agent running as root could not
+  start any command, because it looked for `runuser` on a `PATH` without the
+  `sbin` folders, so preflight failed with "No such file or directory". The
+  agent now finds `runuser` by full path, and its plain `PATH` includes
+  `/usr/local/sbin`, `/usr/sbin` and `/sbin`. This was found before release.
 - **Stale agents are replaced.** An installed agent that speaks another protocol
   is no longer reused, `SHIPDECK_AGENT_BINARY` now wins over an installed
   agent, and a protocol refusal at hello on a reused install triggers exactly

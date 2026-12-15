@@ -117,7 +117,7 @@ fn command(
                 &program,
                 &["logs", &service.service, "--raw", "--lines", &lines],
                 &std::collections::BTreeMap::new(),
-            );
+            )?;
             if !request.follow {
                 std_command.arg("--nostream");
             }

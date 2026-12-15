@@ -60,19 +60,20 @@ fn retire_pm2(
     let program = login.pm2.clone().unwrap_or_else(|| "pm2".to_string());
     let environment = BTreeMap::new();
     let mut output = AgentCommandOutput::default();
-    let pids = crate::identity::command(&login, &program, &["pid", service], &environment)
+    let pids = crate::identity::command(&login, &program, &["pid", service], &environment)?
         .output()
         .context("running pm2 pid")?;
     crate::host::check(&pids, &format!("pm2 pid {service}"))?;
     output.stderr.extend(crate::host::lines(&pids.stderr));
     if !crate::host::substituted(&pids.stdout).is_empty() {
-        let delete = crate::identity::command(&login, &program, &["delete", service], &environment)
-            .output()
-            .context("running pm2 delete")?;
+        let delete =
+            crate::identity::command(&login, &program, &["delete", service], &environment)?
+                .output()
+                .context("running pm2 delete")?;
         crate::host::check(&delete, &format!("pm2 delete {service}"))?;
         crate::host::add_output(&mut output, &delete);
     }
-    let save = crate::identity::command(&login, &program, &["save", "--force"], &environment)
+    let save = crate::identity::command(&login, &program, &["save", "--force"], &environment)?
         .output()
         .context("running pm2 save")?;
     crate::host::check(&save, "pm2 save --force")?;

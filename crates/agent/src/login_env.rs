@@ -8,7 +8,8 @@ use std::time::Duration;
 /// How long the user's interactive login shell startup files may take.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(20);
 /// The plain `PATH` when no login shell supplied one.
-pub(crate) const DEFAULT_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+pub(crate) const DEFAULT_PATH: &str =
+    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// Printed after the startup files finish, before the NUL-separated output.
 pub(crate) const MARKER: &str = "__SHIPDECK_LOGIN_ENV_6d1c0b2a__";
 /// Runs the login shell's command after its startup files, hiding aliases.
@@ -184,13 +185,13 @@ pub(crate) fn find_program(env: &Environment, name: &str) -> Option<String> {
 }
 
 #[cfg(unix)]
-fn executable(metadata: &std::fs::Metadata) -> bool {
+pub(crate) fn executable(metadata: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
     metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
 }
 
 #[cfg(not(unix))]
-fn executable(metadata: &std::fs::Metadata) -> bool {
+pub(crate) fn executable(metadata: &std::fs::Metadata) -> bool {
     metadata.is_file()
 }
 

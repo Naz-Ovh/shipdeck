@@ -81,7 +81,7 @@ impl RunCommands {
         let token = new_token();
         environment.insert("SHIPDECK_COMMAND_LEASE".to_string(), token.clone());
         let mut std_command =
-            crate::identity::command(&login, "sh", &["-c", &request.command], &environment);
+            crate::identity::command(&login, "sh", &["-c", &request.command], &environment)?;
         std_command.current_dir(&dir);
         #[cfg(unix)]
         {

@@ -215,7 +215,7 @@ echo \"active=$(systemctl is-active {svc} 2>&1 | head -n1)\"
 }
 
 fn run_script(login: &crate::identity::Login, script: &str) -> Result<Output> {
-    let output = crate::identity::command(login, "sh", &["-c", script], &BTreeMap::new())
+    let output = crate::identity::command(login, "sh", &["-c", script], &BTreeMap::new())?
         .output()
         .context("checking the server")?;
     if !output.status.success() {
@@ -239,7 +239,7 @@ fn pm2_active(login: &crate::identity::Login, app: &str) -> Result<String> {
     let Some(program) = login.pm2.as_deref() else {
         return Ok(String::new());
     };
-    let output = crate::identity::command(login, program, &["jlist"], &BTreeMap::new())
+    let output = crate::identity::command(login, program, &["jlist"], &BTreeMap::new())?
         .output()
         .context("running pm2 jlist")?;
     if output.status.code() == Some(127) {

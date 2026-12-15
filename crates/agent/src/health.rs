@@ -148,7 +148,14 @@ async fn check_url(login: &crate::identity::Login, url: &str, seconds: u64) -> A
         } else {
             return AgentHealthResult::NoClient;
         };
-    let std_command = crate::identity::command(login, &program, &args, &BTreeMap::new());
+    let std_command = match crate::identity::command(login, &program, &args, &BTreeMap::new()) {
+        Ok(command) => command,
+        Err(err) => {
+            return AgentHealthResult::Failed {
+                reason: format!("could not run {client}: {err:#}"),
+            };
+        }
+    };
     let mut command = tokio::process::Command::from(std_command);
     command
         .kill_on_drop(true)
@@ -206,7 +213,8 @@ fn systemd_restarts(service: &AgentService) -> Option<u64> {
 fn pm2_restarts(login_env: &crate::login_env::LoginEnv, service: &AgentService) -> Option<u64> {
     let login = crate::identity::resolve(login_env, &service.user).ok()?;
     let program = login.pm2.clone().unwrap_or_else(|| "pm2".to_string());
-    let mut command = crate::identity::command(&login, &program, &["jlist"], &BTreeMap::new());
+    let mut command =
+        crate::identity::command(&login, &program, &["jlist"], &BTreeMap::new()).ok()?;
     let output = command.output().ok()?;
     if !output.status.success() {
         return None;

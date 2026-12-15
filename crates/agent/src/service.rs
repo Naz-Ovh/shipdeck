@@ -383,12 +383,7 @@ fn pm2(
     }
     let login = crate::identity::resolve(login_env, &service.user)?;
     let program = login.pm2.clone().unwrap_or_else(|| "pm2".to_string());
-    Ok(crate::identity::command(
-        &login,
-        &program,
-        args,
-        environment,
-    ))
+    crate::identity::command(&login, &program, args, environment)
 }
 
 fn save_pm2(

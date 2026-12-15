@@ -127,6 +127,14 @@ fn a_captured_environment_is_normalized_for_app_commands() {
 }
 
 #[test]
+fn default_path_contains_the_sbin_folders() {
+    assert_eq!(
+        DEFAULT_PATH,
+        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    );
+}
+
+#[test]
 fn finds_a_program_on_the_environment_path() {
     let dir = std::env::temp_dir().join(format!("shipdeck-loginenv-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
