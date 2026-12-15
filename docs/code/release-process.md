@@ -34,7 +34,7 @@ The repository and version come from `CARGO_PKG_REPOSITORY` and
 `CARGO_PKG_VERSION` (`crates/engine/src/agent/binary.rs:133-143`), which point
 to `Cargo.toml`'s workspace values (`crates/engine/Cargo.toml:4`,
 `crates/engine/Cargo.toml:8`, `Cargo.toml:6`, `Cargo.toml:10`). A `v0.9.0`
-release does not satisfy an engine compiled as `0.10.0`.
+release does not satisfy an engine compiled as `0.11.0`.
 `SHIPDECK_AGENT_BASE_URL` replaces this folder for a mirror or a local test
 (`crates/engine/src/agent/binary.rs:123-137`).
 
@@ -80,7 +80,7 @@ and the ELF CPU (`scripts/check-agent-artifacts.py:9-54`,
 
    ```sh
    git push origin main
-   git push origin v0.10.0
+   git push origin v0.11.0
    ```
 
 Do not create the GitHub Release by hand first. The workflow creates it after
@@ -92,7 +92,7 @@ Run this for each engine version you publish, with the version from
 `Cargo.toml`:
 
 ```sh
-curl -fL -I https://github.com/Naz-Ovh/shipdeck/releases/download/v0.10.0/shipdeck-agent-x86_64-unknown-linux-gnu.tar.gz
+curl -fL -I https://github.com/Naz-Ovh/shipdeck/releases/download/v0.11.0/shipdeck-agent-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 `-I` checks headers, `-L` follows GitHub's redirect to the file, and `-f`

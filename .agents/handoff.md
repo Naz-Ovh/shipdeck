@@ -30,8 +30,12 @@ Checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D
 and `cargo test --workspace` all pass.
 
 Open: a live test on a disposable server with PM2 installed through nvm in
-`~/.bashrc`; publishing `v0.10.0`; `crates/engine/src/config/load_tests.rs`
+`~/.bashrc`; publishing `v0.11.0`; `crates/engine/src/config/load_tests.rs`
 is at 797 lines, near the 800-line cap.
+
+The workspace version is now `0.11.0` (`just version 0.11.0`). `v0.10.0` was never
+published, and the agent protocol changed. `CHANGELOG.md` still stops at 0.6.1.
+The fix brief is archived at `.agents/task/archive/urgent-arch-fix.md`.
 
 ## Server setup removed — 2026-11-12
 
