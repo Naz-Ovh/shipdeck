@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 mod health;
+mod host;
 mod release;
 pub use health::*;
+pub use host::*;
 pub use release::*;
 
 /// The agent protocol version this crate speaks.

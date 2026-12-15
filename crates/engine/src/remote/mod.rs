@@ -160,10 +160,6 @@ impl Server {
         sh_quote(&self.dir)
     }
 
-    fn q_service(&self) -> String {
-        sh_quote(&self.process)
-    }
-
     /// Where the bundle is uploaded before it is unpacked.
     #[must_use]
     pub fn upload_path(&self, id: &str) -> String {
@@ -205,25 +201,19 @@ impl Server {
         if self.is_root() { "" } else { "sudo -n " }
     }
 
-    /// Creates `dir` for an app's first deploy: as the user if it may, else
-    /// with sudo (then handed to the user), else it says so.
+    /// Creates `dir` for an app's first deploy and gives it to the operator.
     ///
     /// # Errors
     /// Returns an error when the folder cannot be created.
     pub async fn create_app_dir(&self, report: &Reporter) -> Result<()> {
-        let script = format!(
-            "if mkdir -p {dir} 2>/dev/null; then exit 0; fi
-if sudo -n mkdir -p {dir} 2>/dev/null && sudo -n chown \"$(id -un):$(id -gn)\" {dir}; then
-  echo 'created with sudo'
-  exit 0
-fi
-echo \"$(id -un) may not create {shown}, and has no sudo without a password\" >&2
-exit 1",
-            dir = self.q_dir(),
-            shown = self.dir,
+        let Some(agent) = self.session.agent() else {
+            bail!("the shipdeck agent is not connected");
+        };
+        report.log(
+            LogKind::Command,
+            format!("{} › create {}", self.session.label, self.dir),
         );
-        self.run(&format!("create {}", self.dir), &script, report)
-            .await?;
+        agent.create_app_dir(&self.dir).await?;
         Ok(())
     }
 
@@ -365,18 +355,34 @@ echo \"current -> $(readlink current)\"",
         if self.manager_kind() != Some(ManagerKind::Systemd) {
             return Ok(());
         }
-        let (dir, svc, sudo) = (&self.dir, &self.process, self.sudo());
-        let script = format!(
-            "set -e
-{sudo}install -m 0644 {src} {dst}
-{sudo}systemctl daemon-reload
-{sudo}systemctl enable {svc_q} 2>&1",
-            src = sh_quote(&format!("{dir}/current/.shipdeck/{svc}.service")),
-            dst = sh_quote(&format!("/etc/systemd/system/{svc}.service")),
-            svc_q = self.q_service(),
+        let Some(agent) = self.session.agent() else {
+            bail!("the shipdeck agent is not connected");
+        };
+        let svc = self.process.clone();
+        report.log(
+            LogKind::Command,
+            format!("{} › install {svc}.service", self.session.label),
         );
-        self.run(&format!("install {svc}.service"), &script, report)
+        let current = self.status().await?.current.ok_or_else(|| {
+            anyhow::anyhow!("there is no current release to install {svc}.service from")
+        })?;
+        let file = self
+            .read(
+                &current,
+                Source::Folder,
+                &format!(".shipdeck/{svc}.service"),
+            )
             .await?;
+        if file.binary {
+            bail!("{svc}.service is not text");
+        }
+        let output = agent.install_unit(&self.dir, &svc, &file.text).await?;
+        for line in output.stdout {
+            report.log(LogKind::Out, line);
+        }
+        for line in output.stderr {
+            report.log(LogKind::Err, line);
+        }
         Ok(())
     }
 

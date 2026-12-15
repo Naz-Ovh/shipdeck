@@ -210,26 +210,15 @@ impl Server {
     /// Returns an error when the status commands cannot run.
     pub async fn status(&self) -> Result<Status> {
         if self.is_static() {
-            let script = format!(
-                "if [ -d {dir} ]; then echo dir=yes; else echo dir=no; fi
-echo \"current=$(readlink {dir}/current 2>/dev/null)\"",
-                dir = self.q_dir(),
-            );
-            let out = self.session.exec(&script).await?;
-            let values = super::pairs(&out.stdout);
-            let get = |key: &str| {
-                values
-                    .iter()
-                    .find(|(k, _)| *k == key)
-                    .map(|(_, v)| v.trim().to_string())
-                    .unwrap_or_default()
-            };
-            let current = get("current");
+            let agent = self
+                .session
+                .agent()
+                .ok_or_else(|| anyhow::anyhow!("the shipdeck agent is not connected"))?;
+            let status = agent.static_status(&self.dir).await?;
             return Ok(Status {
-                dir_exists: get("dir") == "yes",
-                current: (!current.is_empty())
-                    .then(|| current.rsplit('/').next().unwrap_or(&current).to_string()),
-                active: "static".into(),
+                dir_exists: status.dir_exists,
+                current: status.current,
+                active: status.active,
             });
         }
         let Some(agent) = self.session.agent() else {

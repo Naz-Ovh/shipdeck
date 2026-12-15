@@ -181,6 +181,27 @@
       "title": "AgentCommandLine",
       "type": "object"
     },
+    "AgentCommandOutput": {
+      "description": "Lines a host command printed.",
+      "properties": {
+        "stderr": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "stdout": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "title": "AgentCommandOutput",
+      "type": "object"
+    },
     "AgentCommandStream": {
       "description": "Which output stream a command line came from.",
       "enum": [
@@ -189,6 +210,19 @@
       ],
       "title": "AgentCommandStream",
       "type": "string"
+    },
+    "AgentCreateAppDir": {
+      "description": "`agent/create_app_dir`: the deployment folder to make.",
+      "properties": {
+        "root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ],
+      "title": "AgentCreateAppDir",
+      "type": "object"
     },
     "AgentDiscard": {
       "description": "Remove a failed release and the files sent to make it.",
@@ -597,6 +631,30 @@
       "title": "AgentHelloResult",
       "type": "object"
     },
+    "AgentInstallUnit": {
+      "description": "`agent/install_unit`: one systemd unit and its text.",
+      "properties": {
+        "name": {
+          "description": "The unit name without `.service`.",
+          "type": "string"
+        },
+        "root": {
+          "description": "Absolute deployment folder.",
+          "type": "string"
+        },
+        "unit": {
+          "description": "The rendered unit file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root",
+        "name",
+        "unit"
+      ],
+      "title": "AgentInstallUnit",
+      "type": "object"
+    },
     "AgentLinkShared": {
       "description": "`agent/link_shared`: link the `shared` folders into a release.",
       "properties": {
@@ -973,6 +1031,34 @@
       "title": "AgentReleasesRequest",
       "type": "object"
     },
+    "AgentRetireProcess": {
+      "description": "`agent/retire_process`: the process to remove.",
+      "properties": {
+        "manager": {
+          "$ref": "#/definitions/AgentManager"
+        },
+        "root": {
+          "description": "Absolute deployment folder.",
+          "type": "string"
+        },
+        "service": {
+          "description": "The systemd unit or PM2 app.",
+          "type": "string"
+        },
+        "user": {
+          "description": "The user PM2 runs as.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root",
+        "service",
+        "manager",
+        "user"
+      ],
+      "title": "AgentRetireProcess",
+      "type": "object"
+    },
     "AgentRunCommand": {
       "description": "`agent/run_command`: one shell command as the execution user.",
       "properties": {
@@ -1165,6 +1251,19 @@
     "AgentShutdown": {
       "description": "`agent/shutdown`: nothing to say; the request itself is the message.",
       "title": "AgentShutdown",
+      "type": "object"
+    },
+    "AgentStaticStatus": {
+      "description": "`agent/static_status`: the static deployment folder to inspect.",
+      "properties": {
+        "root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ],
+      "title": "AgentStaticStatus",
       "type": "object"
     },
     "AgentStatus": {

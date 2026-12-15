@@ -8,12 +8,13 @@ use serde_json::Value;
 use shipdeck_protocol::connection::Handle;
 use shipdeck_protocol::message::agent::{
     AgentCommandLease, AgentHello, AgentHelloResult, AgentPing, AgentRunCommand, AgentShutdown,
-    BACKUP_CREATE, BACKUP_RESTORE, CLEANUP_WORK, COMMAND_LEASE, DISCARD_RELEASE, EVENT_APPEND,
-    EVENTS_AFTER, EVENTS_RECENT, HASH_CURRENT, HEALTH_FETCH, HEALTH_PROBE, HELLO, HashCurrent,
-    INSPECT_WORK, LINK_SHARED, LOCK_PROJECT, LOGS_FOLLOW, LOGS_STOP, PING, PREPARE_PROJECT,
-    PROTOCOL, ProjectLock, RELEASE_CONTENTS, RELEASE_DROP, RELEASE_FILES, RELEASE_READ_FILE,
-    RELEASES_LIST, RUN_COMMAND, SERVER_FACTS, SERVICE_CONTROL, SERVICE_STATUS, SHUTDOWN,
-    SWITCH_RELEASE, UNLOCK_PROJECT, UNPACK_RELEASE, UPLOAD_PREPARE,
+    BACKUP_CREATE, BACKUP_RESTORE, CLEANUP_WORK, COMMAND_LEASE, CREATE_APP_DIR, DISCARD_RELEASE,
+    EVENT_APPEND, EVENTS_AFTER, EVENTS_RECENT, HASH_CURRENT, HEALTH_FETCH, HEALTH_PROBE, HELLO,
+    HashCurrent, INSPECT_WORK, INSTALL_UNIT, LINK_SHARED, LOCK_PROJECT, LOGS_FOLLOW, LOGS_STOP,
+    PING, PREPARE_PROJECT, PROTOCOL, ProjectLock, RELEASE_CONTENTS, RELEASE_DROP, RELEASE_FILES,
+    RELEASE_READ_FILE, RELEASES_LIST, RETIRE_PROCESS, RUN_COMMAND, SERVER_FACTS, SERVICE_CONTROL,
+    SERVICE_STATUS, SHUTDOWN, STATIC_STATUS, SWITCH_RELEASE, UNLOCK_PROJECT, UNPACK_RELEASE,
+    UPLOAD_PREPARE,
 };
 use shipdeck_protocol::wire::{ErrorObject, Id, code};
 
@@ -150,6 +151,12 @@ pub(crate) async fn request(
         LOCK_PROJECT => lock_operation(connection, locks, id, params, true)?,
         UNLOCK_PROJECT => lock_operation(connection, locks, id, params, false)?,
         PREPARE_PROJECT => operation(connection, id, params, crate::project::prepare).await?,
+        CREATE_APP_DIR => operation(connection, id, params, crate::host::create_app_dir).await?,
+        INSTALL_UNIT => operation(connection, id, params, crate::unit::install).await?,
+        RETIRE_PROCESS => {
+            environment_operation(connection, id, params, login_env, crate::retire::retire).await?;
+        }
+        STATIC_STATUS => operation(connection, id, params, crate::host::static_status).await?,
         SWITCH_RELEASE => operation(connection, id, params, crate::project::switch).await?,
         HASH_CURRENT => {
             operation(connection, id, params, |asked: HashCurrent| async move {
@@ -225,9 +232,8 @@ fn mutation_root<'a>(method: &str, params: &'a Value) -> Option<&'a str> {
             .and_then(|service| service.get("root"))
             .and_then(Value::as_str),
         PREPARE_PROJECT | UNPACK_RELEASE | SWITCH_RELEASE | LINK_SHARED | BACKUP_CREATE
-        | BACKUP_RESTORE | CLEANUP_WORK | DISCARD_RELEASE | RELEASE_DROP | UPLOAD_PREPARE => {
-            params.get("root").and_then(Value::as_str)
-        }
+        | BACKUP_RESTORE | CLEANUP_WORK | DISCARD_RELEASE | RELEASE_DROP | UPLOAD_PREPARE
+        | INSTALL_UNIT | RETIRE_PROCESS => params.get("root").and_then(Value::as_str),
         _ => None,
     }
 }

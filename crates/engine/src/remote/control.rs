@@ -70,24 +70,28 @@ impl Server {
         if self.manager.is_none() {
             return Ok(());
         }
-        let script = match self.manager {
+        let manager = match self.manager {
             Some(Manager::Oxmgr(_)) => bail!("oxmgr is not built yet"),
             None => return Ok(()),
-            Some(Manager::Systemd(_)) => format!(
-                "set -e\nstate=$(systemctl show {} -p LoadState --value)\nif [ \"$state\" != not-found ]; then {}systemctl stop {}; {}systemctl disable {}; fi",
-                self.q_service(),
-                self.sudo(),
-                self.q_service(),
-                self.sudo(),
-                self.q_service()
-            ),
-            Some(Manager::Pm2(_)) => format!(
-                "set -e\npids=$(pm2 pid {})\nif [ -n \"$pids\" ]; then pm2 delete {}; fi\npm2 save --force",
-                sh_quote(&self.process),
-                sh_quote(&self.process)
-            ),
+            Some(Manager::Systemd(_)) => shipdeck_protocol::message::agent::AgentManager::Systemd,
+            Some(Manager::Pm2(_)) => shipdeck_protocol::message::agent::AgentManager::Pm2,
         };
-        self.run("retire previous process", &script, report).await?;
+        let Some(agent) = self.session.agent() else {
+            bail!("the shipdeck agent is not connected");
+        };
+        report.log(
+            crate::deploy::report::LogKind::Command,
+            format!("{} › retire previous process", self.session.label),
+        );
+        let output = agent
+            .retire_process(&self.dir, &self.process, manager, &self.user)
+            .await?;
+        for line in output.stdout {
+            report.log(crate::deploy::report::LogKind::Out, line);
+        }
+        for line in output.stderr {
+            report.log(crate::deploy::report::LogKind::Err, line);
+        }
         Ok(())
     }
 
