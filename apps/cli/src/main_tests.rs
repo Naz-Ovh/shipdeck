@@ -363,8 +363,91 @@ fn tree_reads_only_its_own_deploys_variables() {
     let inputs = ServerInputs::from_env(Env::from_pairs([("CLI_TEST_PROD_HOST", "203.0.113.40")]));
     let prod = super::tree_deploy(&dir, None, &inputs, Some(&Target::Name("prod".into()))).unwrap();
     assert_eq!(prod.endpoint.host, "203.0.113.40");
-    let err =
-        super::tree_deploy(&dir, None, &inputs, Some(&Target::Name("staging".into()))).unwrap_err();
-    assert!(err.to_string().contains("CLI_TEST_STAGING_HOST"), "{err}");
+    let staging =
+        super::tree_deploy(&dir, None, &inputs, Some(&Target::Name("staging".into()))).unwrap();
+    assert_eq!(staging.dir(), "/opt/shop");
+    assert!(
+        staging
+            .unavailable
+            .as_deref()
+            .is_some_and(|reason| reason.contains("CLI_TEST_STAGING_HOST")),
+        "{staging:?}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn tree_loads_without_server_details_while_other_commands_require_them() {
+    use shipdeck_engine::config::{self, Env, ServerInputs};
+    let base = std::env::temp_dir().join(format!("shipdeck-cli-tree-cases-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let apps = "apps:\n  web:\n    static: true\n    files: [dist]\n";
+    let cases = [
+        (
+            "missing-variable",
+            format!(
+                "name: shop\nserver:\n  ssh:\n    host: ${{CLI_TREE_MISSING}}\n    user: deploy\n  dir: /opt/shop\n{apps}"
+            ),
+            "/opt/shop",
+            "CLI_TREE_MISSING",
+        ),
+        (
+            "missing-host",
+            format!("name: shop\nserver: {{ ssh: {{}}, dir: /opt/shop }}\n{apps}"),
+            "/opt/shop",
+            "`server.ssh.host` is missing",
+        ),
+        (
+            "missing-ssh",
+            format!("name: shop\nserver: {{ dir: /opt/shop }}\n{apps}"),
+            "/opt/shop",
+            "`server.ssh` is missing",
+        ),
+        (
+            "missing-server",
+            format!("name: shop\n{apps}"),
+            ".",
+            "`server` is missing",
+        ),
+        (
+            "missing-dir",
+            format!("name: shop\nserver: {{ ssh: {{ host: example.com, user: deploy }} }}\n{apps}"),
+            ".",
+            "`server.dir` is missing",
+        ),
+    ];
+    for (case, deploy, dir, error) in cases {
+        let folder = base.join(case);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("shipdeck.yaml"),
+            "root: true\ndeploys:\n  production: deploy.yaml\n",
+        )
+        .unwrap();
+        let file = folder.join("deploy.yaml");
+        std::fs::write(&file, deploy).unwrap();
+        let inputs = ServerInputs::from_env(Env::empty());
+        let tree = super::tree_deploy(&folder, None, &inputs, None).unwrap();
+        assert_eq!(tree.dir(), dir, "{case}");
+        let strict = config::load_deploy(&folder, &file, Some("production"), inputs.details(false))
+            .unwrap_err();
+        assert!(
+            strict.problems.iter().any(|p| p.message.contains(error)),
+            "{case}: {strict:#?}"
+        );
+        let named = ServerInputs::new(
+            Env::empty(),
+            shipdeck_protocol::message::SshOverride::default(),
+            vec!["production".into()],
+        );
+        let (_, problems) = config::open_all(&folder, None, &[], &named);
+        assert!(
+            problems
+                .iter()
+                .any(|found| found.problems.iter().any(|p| p.message.contains(error))),
+            "{case}: {problems:#?}"
+        );
+    }
+    std::fs::remove_dir_all(&base).unwrap();
 }

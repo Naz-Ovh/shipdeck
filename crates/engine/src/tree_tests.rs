@@ -102,6 +102,54 @@ async fn the_tree_folds_and_counts() {
 }
 
 #[tokio::test]
+async fn a_missing_server_dir_prints_paths_relative_to_the_release_root() {
+    let root = scratch("no-dir");
+    write(&root, "package.json", "{\"version\":\"1.0.0\"}");
+    write(&root, "dist/a.js", "x");
+    let yaml = "\
+name: shop
+server: { ssh: { host: example.com, user: deploy } }
+release:
+  shared: [uploads]
+apps:
+  web:
+    static: true
+    files: [package.json, dist]
+";
+    let file = root.join("deploy.yaml");
+    std::fs::write(&file, yaml).unwrap();
+    let inputs = crate::config::ServerInputs::default();
+    let deployment =
+        crate::config::load_deploy(&root, &file, Some("prod"), inputs.details(false).for_tree())
+            .unwrap();
+    assert_eq!(deployment.dir(), ".");
+    let text = run(&deployment, &Options::default()).await.unwrap().text;
+    assert!(
+        text.starts_with("server.dir is not set; paths are relative to the release root\n"),
+        "{text}"
+    );
+    assert!(text.contains("uploads -> shared/uploads"), "{text}");
+    assert!(!text.contains("/releases/"), "{text}");
+    let json = run(
+        &deployment,
+        &Options {
+            json: true,
+            ..Options::default()
+        },
+    )
+    .await
+    .unwrap()
+    .text;
+    assert!(!json.is_empty(), "{json}");
+    assert!(
+        json.lines()
+            .all(|line| line.contains("\"relative_to\":\"release root\"")),
+        "{json}"
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test]
 async fn one_app_can_be_shown_alone() {
     let root = scratch("app");
     write(&root, "package.json", "{\"version\":\"1.0.0\"}");

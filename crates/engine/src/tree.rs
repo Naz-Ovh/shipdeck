@@ -49,14 +49,23 @@ pub async fn run(deployment: &Deployment, options: &Options) -> Result<Outcome> 
     let json = serde_json::to_vec_pretty(&manifest)?;
     let plan = bundle::release_plan(deployment, &name, &json, &settings, &BTreeMap::new())?;
     let missing = plan.missing.clone();
-    let plan = match &options.app {
+    let mut plan = match &options.app {
         Some(app) => only_app(&plan, app),
         None => plan,
     };
+    // Without `server.dir`, paths and link targets are relative to the release root.
+    let relative = deployment.dir() == ".";
+    if relative {
+        for link in &mut plan.links {
+            if let Some(target) = link.target.strip_prefix("./") {
+                link.target = target.to_string();
+            }
+        }
+    }
     let text = if options.json {
-        json_tree(&plan, options)
+        json_tree(&plan, options, relative)
     } else {
-        text_tree(deployment, &name, &plan, options)
+        text_tree(deployment, &name, &plan, options, relative)
     };
     Ok(Outcome { text, missing })
 }
@@ -225,15 +234,24 @@ fn text_tree(
     name: &ReleaseName,
     plan: &Plan,
     options: &Options,
+    relative: bool,
 ) -> String {
     let root = nodes(plan);
     let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "{}/releases/{}   (current after the switch)\n.",
-        deployment.dir(),
-        name.id()
-    );
+    if relative {
+        let _ = writeln!(
+            out,
+            "server.dir is not set; paths are relative to the release root"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "{}/releases/{}   (current after the switch)",
+            deployment.dir(),
+            name.id()
+        );
+    }
+    let _ = writeln!(out, ".");
     render(&mut out, &root, "", "", plan, options);
     let files = plan
         .entries
@@ -355,14 +373,21 @@ fn size_below(node: &Node) -> u64 {
 }
 
 /// One JSON object per printed path.
-fn json_tree(plan: &Plan, options: &Options) -> String {
+fn json_tree(plan: &Plan, options: &Options, relative: bool) -> String {
     let root = nodes(plan);
     let mut out = String::new();
-    json_render(&mut out, &root, "", plan, options);
+    json_render(&mut out, &root, "", plan, options, relative);
     out
 }
 
-fn json_render(out: &mut String, node: &Node, prefix: &str, plan: &Plan, options: &Options) {
+fn json_render(
+    out: &mut String,
+    node: &Node,
+    prefix: &str,
+    plan: &Plan,
+    options: &Options,
+    relative: bool,
+) {
     for (name, child) in &node.children {
         let path = if prefix.is_empty() {
             name.clone()
@@ -375,7 +400,7 @@ fn json_render(out: &mut String, node: &Node, prefix: &str, plan: &Plan, options
                 .depth
                 .is_some_and(|limit| plan.roots.contains(&path) || depth == limit)
             && !child.children.is_empty();
-        let object = match child.kind {
+        let mut object = match child.kind {
             Kind::Dir if fold => serde_json::json!({
                 "path": path,
                 "kind": "dir",
@@ -411,10 +436,16 @@ fn json_render(out: &mut String, node: &Node, prefix: &str, plan: &Plan, options
                 "size": child.size,
             }),
         };
+        if relative && let Some(fields) = object.as_object_mut() {
+            fields.insert(
+                "relative_to".into(),
+                serde_json::Value::String("release root".into()),
+            );
+        }
         out.push_str(&serde_json::to_string(&object).unwrap_or_default());
         out.push('\n');
         if child.kind == Kind::Dir && !fold {
-            json_render(out, child, &path, plan, options);
+            json_render(out, child, &path, plan, options, relative);
         }
     }
 }

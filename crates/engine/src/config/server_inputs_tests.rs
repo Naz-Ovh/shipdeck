@@ -267,3 +267,17 @@ fn the_run_is_the_named_deploys_without_repeats_or_else_every_deploy() {
     );
     assert_eq!(some.run(listed.iter()), ["b"]);
 }
+
+#[test]
+fn for_tree_is_lenient_and_marked_as_tree() {
+    let given = inputs(&[], SshOverride::default());
+    let strict = given.details(false);
+    assert!(!strict.is_lenient());
+    assert!(!strict.is_tree());
+    let unavailable = given.details(false).or_unavailable();
+    assert!(unavailable.is_lenient());
+    assert!(!unavailable.is_tree());
+    let tree = given.details(false).for_tree();
+    assert!(tree.is_lenient());
+    assert!(tree.is_tree());
+}

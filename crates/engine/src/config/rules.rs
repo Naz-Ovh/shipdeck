@@ -33,9 +33,30 @@ const PM2_OWN: [(&str, &str); 6] = [
 /// Checks a deploy file, with its lines when the YAML tree is given.
 #[must_use]
 pub fn check(deploy: &DeployFile, root: Option<&Node>) -> Vec<Problem> {
+    check_with(deploy, root, false, false)
+}
+
+/// Checks a deploy for `tree`, allowing an omitted host or dir.
+pub(super) fn check_tree(
+    deploy: &DeployFile,
+    root: Option<&Node>,
+    missing_host: bool,
+    missing_dir: bool,
+) -> Vec<Problem> {
+    check_with(deploy, root, missing_host, missing_dir)
+}
+
+fn check_with(
+    deploy: &DeployFile,
+    root: Option<&Node>,
+    missing_host: bool,
+    missing_dir: bool,
+) -> Vec<Problem> {
     let mut rules = Rules {
         deploy,
         root,
+        missing_host,
+        missing_dir,
         problems: Vec::new(),
     };
     rules.top();
@@ -54,6 +75,8 @@ pub fn valid(deploy: &DeployFile) -> bool {
 struct Rules<'a> {
     deploy: &'a DeployFile,
     root: Option<&'a Node>,
+    missing_host: bool,
+    missing_dir: bool,
     problems: Vec<Problem>,
 }
 
@@ -86,7 +109,7 @@ impl Rules<'_> {
                 "letters, digits, `.`, `_` and `-`, not starting with `.`",
             );
         }
-        if !is_safe_dir(&self.deploy.server.dir) {
+        if !self.missing_dir && !is_safe_dir(&self.deploy.server.dir) {
             self.fail(
                 &["server", "dir"],
                 "`server.dir` must be an absolute, safe folder",
@@ -94,7 +117,7 @@ impl Rules<'_> {
                 "such as /opt/shop, with no `..`",
             );
         }
-        if self.deploy.server.ssh.host.trim().is_empty() {
+        if !self.missing_host && self.deploy.server.ssh.host.trim().is_empty() {
             self.fail(&["server", "ssh", "host"], "`host` is empty", "empty", "");
         }
         // A `${NAME}` is checked once it is replaced.

@@ -63,6 +63,62 @@ fn every_example_parses_and_resolves() {
 }
 
 #[test]
+fn the_deploy_schema_requires_a_server_but_the_tree_schema_allows_none() {
+    let strict = schema::deploy();
+    assert!(
+        strict["required"]
+            .as_array()
+            .unwrap()
+            .contains(&"server".into())
+    );
+    let definitions = &strict["definitions"];
+    assert!(
+        definitions["Server"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&"ssh".into())
+    );
+    assert!(
+        definitions["Server"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&"dir".into())
+    );
+    assert!(
+        definitions["SshTarget"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&"host".into())
+    );
+    let tree = schema::deploy_for_tree();
+    assert!(
+        !tree["required"]
+            .as_array()
+            .unwrap()
+            .contains(&"server".into())
+    );
+    let definitions = &tree["definitions"];
+    assert!(
+        !definitions["Server"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&"ssh".into())
+    );
+    assert!(
+        !definitions["Server"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&"dir".into())
+    );
+    assert!(
+        !definitions["SshTarget"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&"host".into())
+    );
+}
+
+#[test]
 fn the_published_schema_is_current() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for file in [schema::FILE_NAME, schema::WEBSITE_COPY] {

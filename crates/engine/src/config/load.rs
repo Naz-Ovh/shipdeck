@@ -50,6 +50,19 @@ impl Root {
     /// Returns the problems when there is no root file, both names exist, or
     /// the file cannot be used.
     pub fn read(folder: &Path, named: Option<&Path>) -> Result<Self, FileProblems> {
+        Self::read_with(folder, named, false)
+    }
+
+    /// Reads the root file for `tree`, allowing a deploy without server details.
+    ///
+    /// # Errors
+    /// Returns the problems when there is no root file, both names exist, or
+    /// the file cannot be used.
+    pub fn read_for_tree(folder: &Path, named: Option<&Path>) -> Result<Self, FileProblems> {
+        Self::read_with(folder, named, true)
+    }
+
+    fn read_with(folder: &Path, named: Option<&Path>, tree: bool) -> Result<Self, FileProblems> {
         let path = match named {
             Some(path) => path.to_path_buf(),
             None => find(folder)?,
@@ -81,7 +94,14 @@ impl Root {
                 .help(format!("run `shipdeck deploy {shown}`")),
             ]));
         }
-        let file: RootFile = parse_document(&text, &schema::root_file()).map_err(problems)?;
+        let (file, missing) = if tree {
+            parse_root_for_tree(&text).map_err(problems)?
+        } else {
+            (
+                parse_document(&text, &schema::root_file()).map_err(problems)?,
+                BTreeMap::new(),
+            )
+        };
         if !file.root {
             return Err(problems(vec![
                 Problem::new(format!("{} is not a root file", path.display()))
@@ -129,7 +149,12 @@ impl Root {
                     deploys.insert(name.clone(), Deploy::File(file));
                 }
                 DeployEntry::InPlace(deploy) => {
-                    found.extend(check_in_place(deploy, &node, at));
+                    found.extend(check_in_place(
+                        deploy,
+                        &node,
+                        at,
+                        missing.get(name).copied(),
+                    ));
                     deploys.insert(name.clone(), Deploy::InPlace(deploy.clone()));
                 }
             }
@@ -256,11 +281,65 @@ fn refused(file: &Path, message: String) -> FileProblems {
 }
 
 /// The problems of a deploy written in the root file, at its lines there.
-fn check_in_place(deploy: &DeployFile, root: &yaml::Node, at: &[&str]) -> Vec<Problem> {
+fn check_in_place(
+    deploy: &DeployFile,
+    root: &yaml::Node,
+    at: &[&str],
+    tree_missing: Option<MissingServer>,
+) -> Vec<Problem> {
     let Some(node) = root.find(at) else {
         return Vec::new();
     };
-    rules::check(deploy, Some(node))
+    match tree_missing {
+        Some(missing) => rules::check_tree(deploy, Some(node), missing.host, missing.dir),
+        None => rules::check(deploy, Some(node)),
+    }
+}
+
+/// Tree-only sentinel for a missing `server.dir`; a real dir must be absolute.
+const TREE_NO_DIR: &str = ".";
+
+/// Which server fields a `tree` deploy left out.
+#[derive(Debug, Clone, Copy, Default)]
+struct MissingServer {
+    host: bool,
+    dir: bool,
+}
+
+/// Fills the server fields a `tree` deploy may leave out with placeholders.
+fn fill_tree_server(value: &mut Value) -> MissingServer {
+    let Some(root) = value.as_object_mut() else {
+        return MissingServer::default();
+    };
+    if !root.contains_key("server") {
+        root.insert(
+            "server".into(),
+            serde_json::json!({ "ssh": { "host": "" }, "dir": TREE_NO_DIR }),
+        );
+        return MissingServer {
+            host: true,
+            dir: true,
+        };
+    }
+    let Some(server) = root.get_mut("server").and_then(Value::as_object_mut) else {
+        return MissingServer::default();
+    };
+    let mut missing = MissingServer::default();
+    if !server.contains_key("ssh") {
+        server.insert("ssh".into(), serde_json::json!({ "host": "" }));
+        missing.host = true;
+    }
+    if let Some(ssh) = server.get_mut("ssh").and_then(Value::as_object_mut)
+        && !ssh.contains_key("host")
+    {
+        ssh.insert("host".into(), Value::String(String::new()));
+        missing.host = true;
+    }
+    if !server.contains_key("dir") {
+        server.insert("dir".into(), Value::String(TREE_NO_DIR.into()));
+        missing.dir = true;
+    }
+    missing
 }
 
 /// Reads and checks a deploy file at its full path.
@@ -274,7 +353,12 @@ pub fn load_deploy(
     details: Details<'_>,
 ) -> Result<Deployment, FileProblems> {
     let text = read(file)?;
-    let mut deploy = match parse_deploy(&text) {
+    let parsed = if details.is_tree() {
+        parse_deploy_for_tree(&text)
+    } else {
+        parse_deploy(&text)
+    };
+    let mut deploy = match parsed {
         Ok(deploy) => deploy,
         Err(problems) => {
             return Err(FileProblems {
@@ -321,7 +405,8 @@ struct Settled {
 /// and applies `~/.ssh/config`. `at` is where the deploy sits in `text`.
 ///
 /// With `details.or_unavailable()`, a deploy that fails only because a
-/// variable is not set is settled as unavailable, not as an error.
+/// variable is not set is settled as unavailable, not as an error. For
+/// `tree`, the endpoint is a placeholder and `~/.ssh/config` is never read.
 fn settle_server(
     deploy: &mut DeployFile,
     slug: &str,
@@ -346,6 +431,13 @@ fn settle_server(
         Err(failures) => return Err(problems_at(failures, text, at)),
     };
     deploy.server.ssh = applied.ssh;
+    if details.is_tree() {
+        return Ok(Settled {
+            endpoint: Endpoint::placeholder(&deploy.server.ssh),
+            from: applied.from,
+            unavailable: None,
+        });
+    }
     let endpoint = Endpoint::resolve(&deploy.server.ssh)
         .map_err(|err| vec![Problem::new(format!("{err:#}")).label("cannot log in like this")])?;
     Ok(Settled {
@@ -458,13 +550,37 @@ pub fn is_deploy_file(text: &str) -> bool {
 /// # Errors
 /// Returns every problem in the text, each with its line.
 pub fn parse_deploy(text: &str) -> Result<DeployFile, Vec<Problem>> {
+    parse_deploy_with(text, false)
+}
+
+/// Reads a deploy file's text for `tree`, allowing omitted server details.
+fn parse_deploy_for_tree(text: &str) -> Result<DeployFile, Vec<Problem>> {
+    parse_deploy_with(text, true)
+}
+
+fn parse_deploy_with(text: &str, tree: bool) -> Result<DeployFile, Vec<Problem>> {
     let root = yaml::parse(text).map_err(|problem| vec![problem])?;
-    let schema = schema::deploy();
+    let schema = if tree {
+        schema::deploy_for_tree()
+    } else {
+        schema::deploy()
+    };
     let checked = check::structure_with(&root, &schema);
     let mut problems = checked.problems;
-    match serde_json::from_value::<DeployFile>(checked.value) {
+    let mut value = checked.value;
+    let missing = if tree {
+        fill_tree_server(&mut value)
+    } else {
+        MissingServer::default()
+    };
+    match serde_json::from_value::<DeployFile>(value) {
         Ok(deploy) => {
-            problems.extend(rules::check(&deploy, Some(&root)));
+            let found = if tree {
+                rules::check_tree(&deploy, Some(&root), missing.host, missing.dir)
+            } else {
+                rules::check(&deploy, Some(&root))
+            };
+            problems.extend(found);
             if problems.is_empty() {
                 return Ok(deploy);
             }
@@ -478,6 +594,36 @@ pub fn parse_deploy(text: &str) -> Result<DeployFile, Vec<Problem>> {
     }
     problems.sort_by_key(|problem| problem.at.map(|at| at.start));
     Err(problems)
+}
+
+/// Reads a root file's text and checks it for `tree`.
+fn parse_root_for_tree(
+    text: &str,
+) -> Result<(RootFile, BTreeMap<String, MissingServer>), Vec<Problem>> {
+    let root = yaml::parse(text).map_err(|problem| vec![problem])?;
+    let schema = schema::root_file_for_tree();
+    let checked = check::structure_with(&root, &schema);
+    let mut problems = checked.problems;
+    let mut value = checked.value;
+    let mut missing = BTreeMap::new();
+    if let Some(deploys) = value.get_mut("deploys").and_then(Value::as_object_mut) {
+        for (name, entry) in deploys {
+            if entry.is_object() {
+                missing.insert(name.clone(), fill_tree_server(entry));
+            }
+        }
+    }
+    match serde_json::from_value::<RootFile>(value) {
+        Ok(file) if problems.is_empty() => Ok((file, missing)),
+        Ok(_) => Err(problems),
+        Err(err) => {
+            if problems.is_empty() {
+                problems.push(Problem::new(format!("this file could not be read: {err}")));
+            }
+            problems.sort_by_key(|problem| problem.at.map(|at| at.start));
+            Err(problems)
+        }
+    }
 }
 
 /// Reads one YAML document against a schema type.

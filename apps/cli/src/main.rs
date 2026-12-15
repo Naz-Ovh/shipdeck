@@ -638,18 +638,20 @@ fn tree_deploy(
         )
     };
     // `tree` shows one deploy, so a `SHIPDECK_SSH_*` variable applies to it.
-    let details = inputs.details(
-        inputs
-            .single(1)
-            .map_err(|message| anyhow::anyhow!(message))?,
-    );
+    let details = inputs
+        .details(
+            inputs
+                .single(1)
+                .map_err(|message| anyhow::anyhow!(message))?,
+        )
+        .for_tree();
     if let Some(file @ Target::File(_)) = target {
         let Target::File(path) = file.resolved(root) else {
             unreachable!("a deploy file was named");
         };
         return config::load_deploy(root, &path, None, details).map_err(|found| rendered(&found));
     }
-    let root_file = config::Root::read(root, config).map_err(|found| rendered(&found))?;
+    let root_file = config::Root::read_for_tree(root, config).map_err(|found| rendered(&found))?;
     let name = match target {
         Some(Target::Name(name)) => name.as_str(),
         Some(Target::File(_)) => unreachable!("a deploy file was read above"),

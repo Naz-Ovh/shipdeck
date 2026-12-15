@@ -38,10 +38,48 @@ pub fn deploy() -> Value {
     root::<DeployFile>("deploy file")
 }
 
+/// The schema of a deploy file for `tree`, which does not need a server.
+pub(super) fn deploy_for_tree() -> Value {
+    let mut schema = deploy();
+    relax_server(&mut schema);
+    schema
+}
+
 /// The schema of the root file.
 #[must_use]
 pub fn root_file() -> Value {
     root::<RootFile>("root file")
+}
+
+/// The schema of the root file for `tree`, which does not need a server.
+pub(super) fn root_file_for_tree() -> Value {
+    let mut schema = root_file();
+    relax_server(&mut schema);
+    schema
+}
+
+/// Removes only the server fields that a `tree` deploy may leave out.
+fn relax_server(schema: &mut Value) {
+    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+        required.retain(|name| name.as_str() != Some("server"));
+    }
+    let Some(definitions) = schema.get_mut("definitions").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for (definition, field) in [
+        ("DeployFile", "server"),
+        ("Server", "ssh"),
+        ("Server", "dir"),
+        ("SshTarget", "host"),
+    ] {
+        if let Some(required) = definitions
+            .get_mut(definition)
+            .and_then(|definition| definition.get_mut("required"))
+            .and_then(Value::as_array_mut)
+        {
+            required.retain(|name| name.as_str() != Some(field));
+        }
+    }
 }
 
 /// The schema of either file, which is what the published file holds.

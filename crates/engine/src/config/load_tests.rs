@@ -639,3 +639,159 @@ fn a_flag_replaces_a_missing_variable_of_the_deploy_it_names() {
     assert!(find(&deploys, "prod").unavailable.is_some());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+fn tree_deploy_text(dir: &Path, text: &str) -> Result<Deployment, FileProblems> {
+    let file = dir.join("deploy.yaml");
+    std::fs::write(&file, text).unwrap();
+    let given = plain();
+    load_deploy(dir, &file, Some("prod"), given.details(false).for_tree())
+}
+
+fn strict_deploy_text(dir: &Path, text: &str) -> Result<Deployment, FileProblems> {
+    let file = dir.join("deploy.yaml");
+    std::fs::write(&file, text).unwrap();
+    let given = plain();
+    load_deploy(dir, &file, Some("prod"), given.details(false))
+}
+
+const BASE_APPS: &str = "apps:\n  web:\n    static: true\n    files: [dist]\n";
+
+#[test]
+fn tree_load_accepts_an_unset_host_variable_only() {
+    let dir = scratch("tree-unset");
+    let text = format!(
+        "name: shop\nserver: {{ ssh: {{ host: '${{TREE_TEST_HOST}}', user: deploy }}, dir: /opt/shop }}\n{BASE_APPS}"
+    );
+    let tree = tree_deploy_text(&dir, &text).unwrap();
+    assert!(
+        tree.unavailable
+            .as_deref()
+            .unwrap()
+            .contains("TREE_TEST_HOST")
+    );
+    assert_eq!(tree.endpoint.host, "${TREE_TEST_HOST}");
+    let strict = strict_deploy_text(&dir, &text).unwrap_err();
+    assert!(strict.problems[0].message.contains("TREE_TEST_HOST"));
+    assert!(strict.problems[0].message.contains("server.ssh.host"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn tree_load_accepts_a_missing_host_or_ssh_only() {
+    let dir = scratch("tree-host");
+    for (server, missing) in [
+        (
+            "server: { ssh: {}, dir: /opt/shop }",
+            "`server.ssh.host` is missing",
+        ),
+        ("server: { dir: /opt/shop }", "`server.ssh` is missing"),
+    ] {
+        let text = format!("name: shop\n{server}\n{BASE_APPS}");
+        let tree = tree_deploy_text(&dir, &text).unwrap();
+        assert_eq!(tree.dir(), "/opt/shop");
+        assert_eq!(tree.endpoint.host, "");
+        assert_eq!(tree.deploy.server.ssh.host, "");
+        let strict = strict_deploy_text(&dir, &text).unwrap_err();
+        assert!(
+            strict.problems.iter().any(|p| p.message.contains(missing)),
+            "{strict:#?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn tree_load_accepts_a_literal_host_without_a_user_only() {
+    let dir = scratch("tree-literal-host");
+    let text = format!("name: web\nserver:\n  ssh:\n    host: prod\n  dir: /opt/web\n{BASE_APPS}");
+    let tree = tree_deploy_text(&dir, &text).unwrap();
+    assert_eq!(tree.endpoint.host, "prod");
+    assert_eq!(tree.endpoint.user, "");
+    assert_eq!(tree.dir(), "/opt/web");
+    let strict = strict_deploy_text(&dir, &text).unwrap_err();
+    assert!(
+        strict.problems[0]
+            .message
+            .contains("`ssh.user` is not set, and ~/.ssh/config has no User for prod"),
+        "{strict:#?}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn tree_load_accepts_a_missing_server_or_dir_only() {
+    let dir = scratch("tree-server");
+    let no_server = format!("name: shop\n{BASE_APPS}");
+    let tree = tree_deploy_text(&dir, &no_server).unwrap();
+    assert_eq!(tree.dir(), ".");
+    assert_eq!(tree.deploy.server.ssh.host, "");
+    let strict = strict_deploy_text(&dir, &no_server).unwrap_err();
+    assert!(strict.problems[0].message.contains("`server` is missing"));
+    let no_dir = format!(
+        "name: shop\nserver: {{ ssh: {{ host: example.com, user: deploy }} }}\n{BASE_APPS}"
+    );
+    let tree = tree_deploy_text(&dir, &no_dir).unwrap();
+    assert_eq!(tree.dir(), ".");
+    assert_eq!(tree.deploy.server.ssh.host, "example.com");
+    let strict = strict_deploy_text(&dir, &no_dir).unwrap_err();
+    assert!(
+        strict.problems[0]
+            .message
+            .contains("`server.dir` is missing")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn tree_load_still_reports_bad_present_server_values() {
+    let dir = scratch("tree-bad");
+    for (server, expected) in [
+        (
+            "server: { ssh: { host: example.com, user: deploy, port: abc }, dir: /opt/shop }",
+            "server.ssh.port",
+        ),
+        (
+            "server: { ssh: { host: \"\", user: deploy }, dir: /opt/shop }",
+            "`host` is empty",
+        ),
+        (
+            "server: { ssh: { host: example.com, user: deploy }, dir: relative }",
+            "server.dir` must be an absolute",
+        ),
+        (
+            "server: { ssh: { host: example.com, user: deploy }, dir: \".\" }",
+            "server.dir` must be an absolute",
+        ),
+    ] {
+        let text = format!("name: shop\n{server}\n{BASE_APPS}");
+        let found = tree_deploy_text(&dir, &text).unwrap_err();
+        assert!(
+            found.problems.iter().any(|p| p.message.contains(expected)),
+            "{expected}: {found:#?}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn tree_root_file_accepts_an_in_place_deploy_without_a_server() {
+    let dir = scratch("tree-in-place");
+    write_root(
+        &dir,
+        "root: true\ndeploys:\n  prod:\n    name: shop\n    apps:\n      web:\n        static: true\n        files: [dist]\n",
+    );
+    let root = Root::read_for_tree(&dir, None).unwrap();
+    let tree = root
+        .deployment("prod", plain().details(false).for_tree())
+        .unwrap();
+    assert_eq!(tree.dir(), ".");
+    assert_eq!(tree.deploy.server.ssh.host, "");
+    let strict = Root::read(&dir, None).unwrap_err();
+    assert!(
+        strict.problems[0]
+            .message
+            .contains("`deploys.prod.server` is missing"),
+        "{strict:#?}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -148,6 +148,7 @@ impl ServerInputs {
             inputs: self,
             overridden,
             lenient: false,
+            tree: false,
         }
     }
 
@@ -164,6 +165,7 @@ pub struct Details<'a> {
     inputs: &'a ServerInputs,
     overridden: bool,
     lenient: bool,
+    tree: bool,
 }
 
 impl Details<'_> {
@@ -176,10 +178,26 @@ impl Details<'_> {
         }
     }
 
+    /// `tree` reads only local files: missing server details are allowed.
+    #[must_use]
+    pub fn for_tree(self) -> Self {
+        Self {
+            lenient: true,
+            tree: true,
+            ..self
+        }
+    }
+
     /// Whether a missing variable makes the deploy unavailable.
     #[must_use]
     pub fn is_lenient(&self) -> bool {
         self.lenient
+    }
+
+    /// Whether this load is for `tree`, which does not need a server.
+    #[must_use]
+    pub fn is_tree(&self) -> bool {
+        self.tree
     }
 
     /// `target` with every detail decided: a flag, then a `SHIPDECK_SSH_*`
