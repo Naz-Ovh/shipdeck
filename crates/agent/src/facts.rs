@@ -1,18 +1,24 @@
 //! Real Linux server information for the client.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use shipdeck_protocol::message::agent::{ServerFacts, ServerFactsRequest};
 
 /// Reads system files and disk information outside the async request loop.
-pub(crate) async fn read(request: ServerFactsRequest) -> Result<ServerFacts> {
-    tokio::task::spawn_blocking(move || collect(&request)).await?
+pub(crate) async fn read(
+    login_env: crate::login_env::LoginEnv,
+    request: ServerFactsRequest,
+) -> Result<ServerFacts> {
+    tokio::task::spawn_blocking(move || collect(&login_env, &request)).await?
 }
 
-fn collect(request: &ServerFactsRequest) -> Result<ServerFacts> {
+fn collect(
+    login_env: &crate::login_env::LoginEnv,
+    request: &ServerFactsRequest,
+) -> Result<ServerFacts> {
     if std::env::consts::OS != "linux" || !Path::new(&request.disk_path).is_absolute() {
         bail!("server facts require Linux and an absolute disk path");
     }
@@ -41,7 +47,23 @@ fn collect(request: &ServerFactsRequest) -> Result<ServerFacts> {
         .context("disk path is not UTF-8")?
         .to_string();
     let (disk_total, disk_available) = disk(&disk_path)?;
-    let (tools, notes) = find_tools();
+    let operator = crate::owner::operator()?;
+    let login = crate::identity::resolve(login_env, &operator.name)?;
+    let mut notes = Vec::new();
+    let paths = match login.env.get("PATH") {
+        Some(path) if !path.is_empty() => std::env::split_paths(path.as_str()).collect(),
+        _ => {
+            notes.push("PATH is not set; installed tools could not be checked".to_string());
+            Vec::new()
+        }
+    };
+    let (tools, tool_notes) = find_tools(&paths);
+    notes.extend(tool_notes);
+    if let Some(reason) = &login.fallback {
+        notes.push(format!(
+            "{reason}; installed tools were checked with a plain environment"
+        ));
+    }
     Ok(ServerFacts {
         os,
         kernel,
@@ -128,15 +150,9 @@ fn parse_disk(text: &str) -> Result<(u64, u64)> {
     ))
 }
 
-fn find_tools() -> (BTreeMap<String, Option<String>>, Vec<String>) {
+fn find_tools(paths: &[PathBuf]) -> (BTreeMap<String, Option<String>>, Vec<String>) {
     let mut tools = BTreeMap::new();
     let mut notes = Vec::new();
-    let paths = if let Some(value) = std::env::var_os("PATH") {
-        std::env::split_paths(&value).collect()
-    } else {
-        notes.push("PATH is not set; installed tools could not be checked".to_string());
-        Vec::new()
-    };
     for name in [
         "curl",
         "docker",
@@ -150,7 +166,7 @@ fn find_tools() -> (BTreeMap<String, Option<String>>, Vec<String>) {
         "zstd",
     ] {
         let mut found = None;
-        for folder in &paths {
+        for folder in paths {
             let path = folder.join(name);
             match std::fs::metadata(&path) {
                 Ok(metadata) if executable(&metadata) => {

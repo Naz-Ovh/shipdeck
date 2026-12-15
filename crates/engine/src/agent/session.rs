@@ -66,6 +66,7 @@ impl Agent {
         let found = layout::installed(session, &prefix).await?;
         let selected = Self::select(session, &prefix, &cli, label, &found, status, bytes).await?;
         let command = layout::launch_command(&prefix, &selected.path, &session.user);
+        let shell_env = !matches!(session.shell_env, crate::ssh::ShellEnv::Off);
         let path = selected.path;
         status("starting the agent");
         let stream = session.open_stream(&command).await?;
@@ -105,7 +106,7 @@ impl Agent {
             lock_token: Mutex::new(None),
         };
         status("waiting for the agent to answer");
-        let answer = tokio::time::timeout(HELLO_TIMEOUT, agent.hello())
+        let answer = tokio::time::timeout(HELLO_TIMEOUT, agent.hello(shell_env))
             .await
             .with_context(|| format!("the agent at {path} did not answer"))??;
         if answer.protocol != PROTOCOL {
@@ -186,13 +187,14 @@ impl Agent {
         })
     }
 
-    async fn hello(&self) -> Result<AgentHelloResult> {
+    async fn hello(&self, shell_env: bool) -> Result<AgentHelloResult> {
         self.handle
             .request(
                 HELLO,
                 &AgentHello {
                     protocol: PROTOCOL,
                     version: env!("CARGO_PKG_VERSION").to_string(),
+                    shell_env,
                 },
             )
             .await

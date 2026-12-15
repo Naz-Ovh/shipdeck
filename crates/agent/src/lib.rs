@@ -11,6 +11,7 @@ mod files;
 mod identity;
 mod inspect_release;
 mod locks;
+mod login_env;
 mod logs;
 mod owner;
 mod paths;

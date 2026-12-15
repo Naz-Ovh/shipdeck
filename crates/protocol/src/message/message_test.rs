@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::{Ask, AskRollback, Done, Event, Login, OpLog, Outcome, method};
+use super::{AgentHello, Ask, AskRollback, Done, Event, Login, OpLog, Outcome, method};
 
 #[test]
 fn a_request_with_nothing_to_report_answers_with_an_empty_object() {
@@ -76,4 +76,15 @@ fn a_question_is_read_by_its_method() {
 fn params_that_do_not_fit_are_an_error_not_a_silent_default() {
     assert!(Event::from_wire(method::OP_STEP, json!({"op": 1})).is_err());
     assert!(Ask::from_wire(method::ASK_SECRET, json!({"title": "x"})).is_err());
+}
+
+#[test]
+fn agent_hello_defaults_to_the_login_shell() {
+    let old: AgentHello =
+        serde_json::from_value(json!({"protocol": 4, "version": "0.7.1"})).unwrap();
+    assert!(old.shell_env);
+    let off: AgentHello =
+        serde_json::from_value(json!({"protocol": 4, "version": "0.7.1", "shell_env": false}))
+            .unwrap();
+    assert!(!off.shell_env);
 }

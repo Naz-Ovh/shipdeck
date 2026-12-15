@@ -14,13 +14,19 @@ use shipdeck_protocol::message::agent::{
 };
 
 /// Runs one request outside the asynchronous SSH reader.
-pub(crate) async fn status(service: AgentService) -> Result<AgentStatus> {
-    tokio::task::spawn_blocking(move || status_sync(&service)).await?
+pub(crate) async fn status(
+    login_env: crate::login_env::LoginEnv,
+    service: AgentService,
+) -> Result<AgentStatus> {
+    tokio::task::spawn_blocking(move || status_sync(&login_env, &service)).await?
 }
 
 /// Runs one service change outside the asynchronous SSH reader.
-pub(crate) async fn control(request: AgentServiceControl) -> Result<AgentOk> {
-    tokio::task::spawn_blocking(move || control_sync(&request)).await?
+pub(crate) async fn control(
+    login_env: crate::login_env::LoginEnv,
+    request: AgentServiceControl,
+) -> Result<AgentOk> {
+    tokio::task::spawn_blocking(move || control_sync(&login_env, &request)).await?
 }
 
 /// Refuses names that could read as an option or leave the service's unit.
@@ -33,9 +39,12 @@ pub(crate) fn safe_service(name: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || "._@-".contains(ch))
 }
 
-fn status_sync(service: &AgentService) -> Result<AgentStatus> {
+fn status_sync(
+    login_env: &crate::login_env::LoginEnv,
+    service: &AgentService,
+) -> Result<AgentStatus> {
     let (dir_exists, current) = deployment(service)?;
-    let active = state(service)?;
+    let active = state(login_env, service)?;
     Ok(AgentStatus {
         dir_exists,
         current,
@@ -43,7 +52,10 @@ fn status_sync(service: &AgentService) -> Result<AgentStatus> {
     })
 }
 
-fn control_sync(request: &AgentServiceControl) -> Result<AgentOk> {
+fn control_sync(
+    login_env: &crate::login_env::LoginEnv,
+    request: &AgentServiceControl,
+) -> Result<AgentOk> {
     let service = &request.service;
     let (dir_exists, _) = deployment(service)?;
     if !dir_exists {
@@ -58,7 +70,8 @@ fn control_sync(request: &AgentServiceControl) -> Result<AgentOk> {
             )?;
         }
         AgentManager::Pm2 => {
-            if request.action == AgentServiceAction::Start && state(service)? == "active" {
+            if request.action == AgentServiceAction::Start && state(login_env, service)? == "active"
+            {
                 return Ok(AgentOk {});
             }
             let verb = match request.action {
@@ -70,6 +83,7 @@ fn control_sync(request: &AgentServiceControl) -> Result<AgentOk> {
             let file = file.to_str().context("the PM2 file path is not UTF-8")?;
             let environment = environment(service)?;
             let output = pm2(
+                login_env,
                 service,
                 &[verb, file, "--only", &service.service, "--update-env"],
                 &environment,
@@ -77,7 +91,7 @@ fn control_sync(request: &AgentServiceControl) -> Result<AgentOk> {
             .output()
             .context("running pm2")?;
             check(&output, &format!("{verb} {}", service.service))?;
-            save_pm2(service, &environment)?;
+            save_pm2(login_env, service, &environment)?;
         }
     }
     Ok(AgentOk {})
@@ -116,7 +130,7 @@ fn checked_root(root: &str) -> Result<PathBuf> {
     Ok(path.to_path_buf())
 }
 
-fn state(service: &AgentService) -> Result<String> {
+fn state(login_env: &crate::login_env::LoginEnv, service: &AgentService) -> Result<String> {
     if !safe_service(&service.service) {
         bail!("invalid service name");
     }
@@ -132,7 +146,7 @@ fn state(service: &AgentService) -> Result<String> {
         }
         AgentManager::Pm2 => {
             let empty = BTreeMap::new();
-            let output = pm2(service, &["jlist"], &empty)?
+            let output = pm2(login_env, service, &["jlist"], &empty)?
                 .output()
                 .context("running pm2 jlist")?;
             if output.status.code() == Some(127) {
@@ -249,6 +263,7 @@ fn environment(service: &AgentService) -> Result<BTreeMap<String, String>> {
 
 /// A PM2 command with the request's explicit user identity.
 fn pm2(
+    login_env: &crate::login_env::LoginEnv,
     service: &AgentService,
     args: &[&str],
     environment: &BTreeMap<String, String>,
@@ -256,7 +271,7 @@ fn pm2(
     if service.user.is_empty() {
         bail!("the request has no execution user for PM2");
     }
-    let login = crate::identity::resolve(&service.user)?;
+    let login = crate::identity::resolve(login_env, &service.user)?;
     let program = login.pm2.clone().unwrap_or_else(|| "pm2".to_string());
     Ok(crate::identity::command(
         &login,
@@ -266,8 +281,12 @@ fn pm2(
     ))
 }
 
-fn save_pm2(service: &AgentService, environment: &BTreeMap<String, String>) -> Result<()> {
-    let output = pm2(service, &["save"], environment)?
+fn save_pm2(
+    login_env: &crate::login_env::LoginEnv,
+    service: &AgentService,
+    environment: &BTreeMap<String, String>,
+) -> Result<()> {
+    let output = pm2(login_env, service, &["save"], environment)?
         .output()
         .context("running pm2 save")?;
     check(&output, "pm2 save")

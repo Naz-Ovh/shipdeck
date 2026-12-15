@@ -21,6 +21,7 @@ pub(crate) async fn request(
     connection: &Handle,
     locks: &mut crate::locks::ProjectLocks,
     logs: &crate::logs::Logs,
+    login_env: &crate::login_env::LoginEnv,
     id: Id,
     method: &str,
     params: Value,
@@ -29,7 +30,7 @@ pub(crate) async fn request(
         return Ok(false);
     }
     match method {
-        HELLO => return hello(connection, id, params),
+        HELLO => return hello(connection, id, params, login_env),
         PING => connection.answer(id, &AgentPing {})?,
         SHUTDOWN => {
             connection.answer(id, &AgentShutdown {})?;
@@ -63,12 +64,18 @@ pub(crate) async fn request(
         }
         BACKUP_CREATE => operation(connection, id, params, crate::backup::create).await?,
         BACKUP_RESTORE => operation(connection, id, params, crate::backup::restore).await?,
-        SERVICE_STATUS => operation(connection, id, params, crate::service::status).await?,
-        SERVICE_CONTROL => operation(connection, id, params, crate::service::control).await?,
+        SERVICE_STATUS => {
+            environment_operation(connection, id, params, login_env, crate::service::status)
+                .await?;
+        }
+        SERVICE_CONTROL => {
+            environment_operation(connection, id, params, login_env, crate::service::control)
+                .await?;
+        }
         CLEANUP_WORK => operation(connection, id, params, crate::cleanup::cleanup).await?,
         DISCARD_RELEASE => operation(connection, id, params, crate::cleanup::discard).await?,
         LOGS_FOLLOW => match serde_json::from_value(params) {
-            Ok(asked) => match logs.follow(connection, &asked) {
+            Ok(asked) => match logs.follow(connection, login_env, &asked) {
                 Ok(result) => connection.answer(id, &result)?,
                 Err(err) => connection.answer_error(
                     id,
@@ -92,7 +99,9 @@ pub(crate) async fn request(
             )
             .await?;
         }
-        SERVER_FACTS => operation(connection, id, params, crate::facts::read).await?,
+        SERVER_FACTS => {
+            environment_operation(connection, id, params, login_env, crate::facts::read).await?;
+        }
         UNPACK_RELEASE => operation(connection, id, params, crate::unpack::unpack).await?,
         LOCK_PROJECT => lock_operation(connection, locks, id, params, true)?,
         UNLOCK_PROJECT => lock_operation(connection, locks, id, params, false)?,
@@ -208,17 +217,25 @@ fn lock_operation(
     Ok(())
 }
 
-fn hello(connection: &Handle, id: Id, params: Value) -> Result<bool> {
+fn hello(
+    connection: &Handle,
+    id: Id,
+    params: Value,
+    login_env: &crate::login_env::LoginEnv,
+) -> Result<bool> {
     match serde_json::from_value::<AgentHello>(params) {
-        Ok(asked) if asked.protocol == PROTOCOL => connection.answer(
-            id,
-            &AgentHelloResult {
-                protocol: PROTOCOL,
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                os: std::env::consts::OS.to_string(),
-                arch: std::env::consts::ARCH.to_string(),
-            },
-        )?,
+        Ok(asked) if asked.protocol == PROTOCOL => {
+            login_env.set_shell_env(asked.shell_env);
+            connection.answer(
+                id,
+                &AgentHelloResult {
+                    protocol: PROTOCOL,
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    os: std::env::consts::OS.to_string(),
+                    arch: std::env::consts::ARCH.to_string(),
+                },
+            )?;
+        }
         Ok(asked) => {
             connection.answer_error(
                 id,
@@ -259,4 +276,24 @@ where
         }
     }
     Ok(())
+}
+
+async fn environment_operation<P, R, F, Fut>(
+    connection: &Handle,
+    id: Id,
+    params: Value,
+    login_env: &crate::login_env::LoginEnv,
+    work: F,
+) -> Result<()>
+where
+    P: DeserializeOwned,
+    R: Serialize,
+    F: Fn(crate::login_env::LoginEnv, P) -> Fut,
+    Fut: Future<Output = Result<R>>,
+{
+    let env = login_env.clone();
+    operation(connection, id, params, move |asked| {
+        work(env.clone(), asked)
+    })
+    .await
 }

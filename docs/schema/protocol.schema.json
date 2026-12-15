@@ -336,6 +336,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "shell_env": {
+          "default": true,
+          "description": "Whether app commands get the login shell's environment.",
+          "type": "boolean"
+        },
         "version": {
           "description": "The engine's version, such as `0.7.1`.",
           "type": "string"

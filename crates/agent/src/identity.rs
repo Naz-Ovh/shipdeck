@@ -1,9 +1,15 @@
 //! The explicit user behind app and PM2 commands. The agent may run as root,
 //! but these commands never inherit that identity.
 
-use std::process::Command;
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+
+use crate::login_env::{Environment, LoginEnv};
 
 /// A plain Linux account name.
 pub(crate) fn safe_user(name: &str) -> bool {
@@ -22,15 +28,18 @@ pub(crate) struct Account {
     pub uid: u32,
     pub gid: u32,
     pub home: String,
+    /// The 7th `getent passwd` field, or `/bin/sh` when it is absent.
+    pub shell: String,
 }
 
-/// The account plus the login environment app commands need.
+/// The account plus the environment app commands need.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Login {
     pub account: Account,
-    pub path: String,
-    pub pm2_home: String,
+    pub env: Environment,
     pub pm2: Option<String>,
+    /// Why the plain environment replaced the login shell, when it did.
+    pub fallback: Option<String>,
 }
 
 /// Looks up one account; the name must already be safe.
@@ -75,61 +84,157 @@ pub(crate) fn lookup(name: &str) -> Result<Account> {
     if !home.starts_with('/') {
         bail!("the home folder of {name} is not absolute");
     }
+    let shell = fields
+        .next()
+        .filter(|shell| shell.starts_with('/'))
+        .unwrap_or("/bin/sh")
+        .to_string();
     Ok(Account {
         name: name.to_string(),
         uid,
         gid,
         home,
+        shell,
     })
 }
 
-/// Resolves the account and its login `PATH` and `PM2_HOME`.
+/// Resolves the account and its cached login environment.
 ///
 /// # Errors
 ///
-/// Fails when the account is missing or its login shell cannot report where
-/// PM2 and Node.js are.
-pub(crate) fn resolve(name: &str) -> Result<Login> {
+/// Fails when the account is missing or this agent cannot run as it.
+pub(crate) fn resolve(cache: &LoginEnv, name: &str) -> Result<Login> {
     let account = lookup(name)?;
     if !is_root() && current_user()? != account.name {
         bail!("this agent cannot run app commands as {}", account.name);
     }
-    let (path, pm2_home, pm2) = login_environment(name, &account.home)?;
+    let resolved = cache.resolve(&account.name, &account.home, &account.shell, || {
+        capture(&account)
+    });
+    let pm2 = crate::login_env::find_program(&resolved.env, "pm2");
     Ok(Login {
         account,
-        path,
-        pm2_home,
+        env: resolved.env,
         pm2,
+        fallback: resolved.fallback,
     })
 }
 
-/// Asks the user's login shell for the two values that affect PM2.
-fn login_environment(name: &str, home: &str) -> Result<(String, String, Option<String>)> {
-    let script = r#"printf 'PATH=%s\n' "$PATH"
-printf 'PM2_HOME=%s\n' "${PM2_HOME:-$HOME/.pm2}"
-printf 'PM2=%s\n' "$(command -v pm2 2>/dev/null || true)""#;
-    let output = Command::new("runuser")
-        .args(["-u", name, "--", "sh", "-lc", script])
-        .output()
-        .context("running the app user's login shell")?;
-    if !output.status.success() {
-        let why = String::from_utf8_lossy(&output.stderr);
-        bail!("the login shell of {name} failed: {}", why.trim());
+/// Runs the account's shell as an interactive login shell and reads its
+/// exported environment, with stdin closed and a hard timeout.
+fn capture(account: &Account) -> Result<Environment, String> {
+    let base = plain_login(account);
+    let args = ["-i", "-l", "-c", crate::login_env::CAPTURE];
+    let mut command = command(&base, &account.shell, &args, &BTreeMap::new());
+    command.stdout(Stdio::piped()).stderr(Stdio::null());
+    let stdout = run_capture(command)?;
+    crate::login_env::parse(&stdout)
+}
+
+/// The account with the plain environment, before its login shell is read.
+fn plain_login(account: &Account) -> Login {
+    Login {
+        account: account.clone(),
+        env: crate::login_env::plain(&account.home, &account.name, &account.shell),
+        pm2: None,
+        fallback: None,
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let field = |key: &str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(key))
-            .map(str::to_string)
+}
+
+/// Runs the capture command in its own process group with a hard timeout.
+fn run_capture(mut command: Command) -> Result<Vec<u8>, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|err| format!("could not start ({err})"))?;
+    let pgid = child.id();
+    let Some(mut stdout) = child.stdout.take() else {
+        stop_child(&mut child, pgid);
+        return Err("started without an output pipe".to_string());
     };
-    let path = field("PATH=")
-        .filter(|path| !path.is_empty())
-        .unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".to_string());
-    let pm2_home = field("PM2_HOME=")
-        .filter(|home| home.starts_with('/'))
-        .unwrap_or_else(|| format!("{home}/.pm2"));
-    let pm2 = field("PM2=").filter(|path| path.starts_with('/'));
-    Ok((path, pm2_home, pm2))
+    let (sender, receiver) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = stdout
+            .read_to_end(&mut bytes)
+            .map(|_| bytes)
+            .map_err(|err| err.to_string());
+        let _ = sender.send(result);
+    });
+    let deadline = Instant::now() + crate::login_env::TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    stop_child(&mut child, pgid);
+                    return Err(timeout());
+                }
+                std::thread::sleep((deadline - now).min(Duration::from_millis(10)));
+            }
+            Err(err) => {
+                stop_child(&mut child, pgid);
+                return Err(format!("could not be followed ({err})"));
+            }
+        }
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let output = match receiver.recv_timeout(remaining.max(Duration::from_millis(1))) {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(err)) => {
+            let _ = kill_group(pgid);
+            return Err(format!("output could not be read ({err})"));
+        }
+        Err(_) => {
+            let _ = kill_group(pgid);
+            return Err(timeout());
+        }
+    };
+    if reader.join().is_err() {
+        let _ = kill_group(pgid);
+        return Err("output reader stopped".to_string());
+    }
+    if !status.success() {
+        let _ = kill_group(pgid);
+        return Err(match status.code() {
+            Some(code) => format!("failed (exit {code})"),
+            None => "was killed by a signal".to_string(),
+        });
+    }
+    Ok(output)
+}
+
+/// Kills the capture process group, falling back to its leader, then reaps it.
+fn stop_child(child: &mut Child, pgid: u32) {
+    if !kill_group(pgid) {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+}
+
+#[cfg(unix)]
+fn kill_group(pgid: u32) -> bool {
+    Command::new("kill")
+        .args(["-KILL", "--", &format!("-{pgid}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(not(unix))]
+fn kill_group(_pgid: u32) -> bool {
+    false
+}
+
+fn timeout() -> String {
+    format!("took more than {}s", crate::login_env::TIMEOUT.as_secs())
 }
 
 /// Prepares a standard command that runs `program` as this user.
@@ -137,33 +242,41 @@ pub(crate) fn command(
     login: &Login,
     program: &str,
     args: &[&str],
-    extra: &std::collections::BTreeMap<String, String>,
+    extra: &BTreeMap<String, String>,
 ) -> Command {
-    let mut command = if is_root() {
-        let mut command = Command::new("runuser");
-        command.args(["-u", login.account.name.as_str(), "--", "env", "-i"]);
-        command.arg(format!("HOME={}", login.account.home));
-        command.arg(format!("PATH={}", login.path));
-        command.arg(format!("PM2_HOME={}", login.pm2_home));
-        for (key, value) in extra {
-            if key != "HOME" && key != "PM2_HOME" {
-                command.arg(format!("{key}={value}"));
-            }
+    command_for(is_root(), login, program, args, extra)
+}
+
+/// Builds the user-drop command without probing who the agent runs as.
+fn command_for(
+    root: bool,
+    login: &Login,
+    program: &str,
+    args: &[&str],
+    extra: &BTreeMap<String, String>,
+) -> Command {
+    let mut environment = login.env.clone();
+    for (key, value) in extra {
+        if key != "HOME" && key != "PM2_HOME" {
+            environment.insert(key.clone(), value.clone());
         }
+    }
+    let mut command = if root {
+        let mut command = Command::new("runuser");
+        command.args(["-u", login.account.name.as_str(), "-m", "--"]);
+        command.env_clear();
+        command.envs(&environment);
         command.arg(program);
         command.args(args);
         command
     } else {
         let mut command = Command::new(program);
         command.env_clear();
-        command.env("HOME", &login.account.home);
-        command.env("PATH", &login.path);
-        command.env("PM2_HOME", &login.pm2_home);
-        command.envs(extra);
+        command.envs(&environment);
         command.args(args);
         command
     };
-    command.stdin(std::process::Stdio::null());
+    command.stdin(Stdio::null());
     command
 }
 

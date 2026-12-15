@@ -37,12 +37,13 @@ impl Logs {
     pub(crate) fn follow(
         &self,
         connection: &Handle,
+        login_env: &crate::login_env::LoginEnv,
         request: &AgentLogsFollow,
     ) -> Result<AgentLogsView> {
         if !(1..=1000).contains(&request.lines) {
             bail!("log lines must be between 1 and 1000");
         }
-        let command = command(request)?;
+        let command = command(login_env, request)?;
         let (stop, stopped) = oneshot::channel();
         let view = {
             let mut inner = self.lock();
@@ -78,7 +79,10 @@ impl Logs {
 }
 
 /// The command that prints the service's log, then follows it.
-fn command(request: &AgentLogsFollow) -> Result<tokio::process::Command> {
+fn command(
+    login_env: &crate::login_env::LoginEnv,
+    request: &AgentLogsFollow,
+) -> Result<tokio::process::Command> {
     let service = &request.service;
     if !crate::service::safe_service(&service.service) {
         bail!("invalid service name");
@@ -104,7 +108,7 @@ fn command(request: &AgentLogsFollow) -> Result<tokio::process::Command> {
             if service.user.is_empty() {
                 bail!("the request has no execution user for PM2");
             }
-            let login = crate::identity::resolve(&service.user)?;
+            let login = crate::identity::resolve(login_env, &service.user)?;
             let program = login.pm2.clone().unwrap_or_else(|| "pm2".to_string());
             let lines = request.lines.to_string();
             let std_command = crate::identity::command(
