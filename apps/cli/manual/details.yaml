@@ -1157,6 +1157,22 @@ server:
     agent is a separate binary in /var/lib/shipdeck/agent, installed on the first connection and
     updated when needed.
 
+    An installed agent is compatible when it speaks shipdeck's protocol. For major 0, the version
+    pre-filter compares major.minor, not the major alone. A newer agent major refuses the
+    connection. Without an explicit binary, an incompatible or missing agent gets the release
+    matching this shipdeck (v<version>); if that release is missing, the connection fails, names
+    both protocols, and says to set SHIPDECK_AGENT_BINARY to a shipdeck-agent built from this
+    version.
+
+    Set SHIPDECK_AGENT_BINARY to a local Linux agent binary for development. It wins over an
+    installed agent: shipdeck uploads it, verifies its checksum, version and protocol, installs
+    it under /var/lib/shipdeck/agent/v<its version>/, and uses it, even replacing a same-version
+    install that speaks another protocol. A protocol refusal at hello on a reused install
+    triggers one reinstall.
+
+    The root-owned install, the install lock, checksum, atomic rename and older-install cleanup
+    are unchanged.
+
     During a deploy it makes, under `server.dir`: releases/, backups/, shared/, and current as a
     symlink. The first deploy creates the folder if the user may, else with sudo, and hands it
     back to the user. Nothing outside `server.dir` changes except /etc/systemd/system for units.
@@ -1338,6 +1354,12 @@ troubleshooting:
     ✘ <user> cannot become root without a password
       shipdeck needs root to install its agent. Use root, or give the user password-free sudo; see
       permissions for the sudoers line.
+
+    ✘ the agent protocol does not match, or its release is missing
+      The installed agent speaks another protocol and the matching release could not be
+      installed. shipdeck names both protocols; set SHIPDECK_AGENT_BINARY to a shipdeck-agent
+      built from this version. A newer agent major is refused. A hello protocol refusal on a
+      reused install triggers one reinstall.
 
     ✘ the server has no zstd; install it (apt install zstd, or dnf install zstd)
       Preflight names the package: tar, zstd and sha256sum are how releases are unpacked and

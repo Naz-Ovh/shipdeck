@@ -1086,7 +1086,7 @@ docs/                          <span class="c">plan.md, project-progress.html, v
             <rect class="n d" x="270" y="170" width="110" height="48" rx="10"/>
             <text class="m b" x="325" y="191">PyPI · uvx</text><text class="m xs" x="325" y="207">planned</text>
           </svg>
-          <figcaption>The engine and agent must share a major version; a different minor or patch is compatible. The server installs its agent under <code>/opt</code>. Dashed: planned. There is no Windows binary yet (<a href="../../project-progress.html#p2d2">p2d2</a>).</figcaption>
+          <figcaption>The agent must speak the engine's protocol; for major 0, the version pre-filter compares major.minor, and a newer agent major is refused. The server installs its agent under <code>/var/lib/shipdeck/agent/v&lt;version&gt;/agent</code>. Dashed: planned. There is no Windows binary yet (<a href="../../project-progress.html#p2d2">p2d2</a>).</figcaption>
         </figure>
       </article>
 

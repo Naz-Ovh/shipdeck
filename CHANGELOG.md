@@ -31,6 +31,9 @@
   in the user name written `_`.
 - **The agent protocol changed to 4.** Engine and agent must speak the same
   protocol version; a different protocol is refused and the agent exits.
+- **Incompatible agents are replaced on connect.** If the matching GitHub
+  release is missing, set `SHIPDECK_AGENT_BINARY` to a `shipdeck-agent` built
+  from this version.
 - **Agent files moved to `/var/lib/shipdeck`.** The agent now keeps its
   program at `/var/lib/shipdeck/agent/v<version>/agent`, its log at
   `/var/lib/shipdeck/agent.log`, and each SSH user's events at
@@ -118,6 +121,10 @@
 
 ### Fixed
 
+- **Stale agents are replaced.** An installed agent that speaks another protocol
+  is no longer reused, `SHIPDECK_AGENT_BINARY` now wins over an installed
+  agent, and a protocol refusal at hello on a reused install triggers exactly
+  one reinstall.
 - **Unconfirmed switch warning.** Health checks now run in the agent, and a
   passed health check, finished deploy or finished rollback confirms the
   switch, so the `switch was never confirmed` warning no longer repeats

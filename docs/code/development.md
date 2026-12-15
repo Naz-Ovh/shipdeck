@@ -32,10 +32,21 @@ python3 tests/release_artifacts_test.py
 ```
 
 A CLI-only build does not build the agent. For development connections, point
-`SHIPDECK_AGENT_BINARY` at your matching Linux agent binary. Published builds
-download the release for the connecting CLI; an installed agent with the same
-major version is reused even when its minor or patch differs. Do not treat the
-development path as a download fallback.
+`SHIPDECK_AGENT_BINARY` at a Linux agent binary built from this version. It now
+wins over an installed agent: Shipdeck uploads it, verifies its checksum,
+version, and protocol, installs it under
+`/var/lib/shipdeck/agent/v<its version>/`, and uses it, even replacing a
+same-version install that speaks another protocol. Do not treat the development
+path as a download fallback.
+
+Published builds download the release for the connecting CLI. An installed
+agent is reused only when it speaks the engine's protocol; for major 0 the
+version pre-filter compares major.minor, not the major alone. A newer agent
+major is refused. Without an explicit binary, an incompatible installed agent
+gets the matching release (`v<cli version>`); if that release is missing, the
+connection fails and says to set `SHIPDECK_AGENT_BINARY` to a `shipdeck-agent`
+built from this version. A hello protocol refusal on a reused install is
+treated as incompatible and triggers exactly one reinstall.
 
 The agent is installed under `/var/lib/shipdeck/agent/v<version>/agent` by root.
 The SSH account must be root or have password-free sudo. A development binary
@@ -56,11 +67,12 @@ Then connect using the SSH host, user, and key in your deploy file:
 SHIPDECK_AGENT_BINARY="$(command -v shipdeck-agent)" shipdeck server-info production
 ```
 
-Replace the deploy name with your own. Shipdeck uploads the agent,
-checks its checksum and version, and starts it over SSH. You do not need to log
+Replace the deploy name with your own. Shipdeck uploads the agent, checks its
+checksum, version, and protocol, and starts it over SSH. You do not need to log
 in and install it by hand. The binary must match the server's Linux CPU and libc.
-Its version must have your Shipdeck's major version. For another server target,
-build the matching Linux agent and set `SHIPDECK_AGENT_BINARY` to that file.
+It must speak your Shipdeck's protocol; for major 0, its major.minor must match,
+and a newer agent major is refused. For another server target, build the
+matching Linux agent and set `SHIPDECK_AGENT_BINARY` to that file.
 
 Config types generate the editor schema. Run `just schema` after config changes.
 Run `just protocol` after protocol changes. The manual lives in

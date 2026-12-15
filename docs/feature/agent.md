@@ -22,14 +22,22 @@ A small program, `shipdeck-agent`, runs on the server while you are connected.
 - It opens no port, runs only while the SSH connection is open, and exits when
   the connection ends.
 - The engine and the agent speak the same JSON-RPC as the apps.
-- The agent's major version must match the engine's. A different minor or patch
-  version within the same major is allowed. A newer agent major refuses the
-  connection.
-- If the engine major is newer, older agents are removed and the matching
-  release is installed before the handshake.
+- Compatible means the agent speaks the engine's protocol. For major 0, the
+  version pre-filter compares major.minor, not the major alone. A newer agent
+  major still refuses the connection.
+- Without an explicit binary, an incompatible or missing installed agent gets
+  the matching release (`v<cli version>`) before the handshake. If that release
+  is missing, the connection fails with a message naming both protocols and the
+  fix: set `SHIPDECK_AGENT_BINARY` to a `shipdeck-agent` built from this
+  version.
+- A hello protocol refusal on a reused install is treated as incompatible and
+  triggers exactly one reinstall.
 - Set `SHIPDECK_AGENT_BINARY` to an explicit local Linux binary to use a
-  development build. The upload is copied and checked by root before it runs.
-  It is not a download fallback.
+  development build. It wins over an installed agent: it is uploaded, verified
+  (checksum, version, protocol), installed under
+  `/var/lib/shipdeck/agent/v<its version>/`, and used, even replacing a
+  same-version install that speaks another protocol. The upload is copied and
+  checked by root before it runs. It is not a download fallback.
 
 The gnu build is first, for servers on glibc 2.31 (Ubuntu 20.04) or newer.
 Alpine and older servers get the static musl build. `dist` builds four Linux
@@ -191,13 +199,13 @@ is live, active and healthy. It does not guess.
 
 - Workspace formatting, compilation, strict pedantic/performance Clippy, and all
   tests pass.
-- Podman: first agent install with no installation, reconnection, same-major
-  `0.6.9`, newer-major refusal, older-directory cleanup, two simultaneous
-  installs, interrupted download, bad checksum, wrong binary version, failed
-  handshake, root ownership, replacement attempts by ordinary users, development
-  upload, missing sudo, PM2 deploy, systemd deploy, a setup command running as
-  `shipdeploy`, and non-interactive CLI use.
-- The CLI-major-greater decision and its cleanup are covered by unit tests.
+- Podman (2026-11-08): first agent install with no installation, reconnection,
+  reuse of a compatible install, newer-major refusal, older-directory cleanup,
+  two simultaneous installs, interrupted download, bad checksum, wrong binary
+  version, failed handshake, root ownership, replacement attempts by ordinary
+  users, development upload, missing sudo, PM2 deploy, systemd deploy, a setup
+  command running as `shipdeploy`, and non-interactive CLI use. This predates
+  the 2026-12-16 compatibility rule, which needs its own Podman coverage.
 - Earlier Podman coverage still applies: repeat deploys, rollback, shared data,
   unchanged detection, native release reads, service controls, live logs,
   approved cleanup, and reconnect inspection.

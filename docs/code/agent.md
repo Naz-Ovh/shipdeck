@@ -26,9 +26,9 @@ line of UTF-8, on stdin and stdout. Only `crates/protocol` defines the words;
 the agent does not depend on the engine.
 
 The protocol version is `4`. The engine sends `agent/hello` first. A different
-protocol is refused with `PROTOCOL_VERSION`, and the agent exits. The agent's
-major version must match the engine's; a different minor or patch within the
-same major is compatible.
+protocol is refused with `PROTOCOL_VERSION`, and the agent exits. Compatible
+means the agent speaks the engine's protocol. For major 0, the version pre-filter
+compares major.minor, not the major alone. A newer agent major still refuses.
 
 `Connection` from the protocol crate is reused as-is. Agent methods are not in
 its `Ask` or `Event` enums, so they arrive as `Incoming::Other` and the agent
@@ -220,12 +220,15 @@ On every new SSH connection, before any operational request:
 2. It lists `/var/lib/shipdeck/agent/v*`. A directory counts only when every parent
    directory and the executable are root-owned, not writable by group or other,
    and the executable reports the version in its directory name.
-3. It applies the major-version rules in `crates/engine/src/agent/version.rs`.
-   Same major uses the newest valid installation. A newer agent major refuses
-   the connection. A newer engine major clears older installations and installs
-   the engine's release.
+3. It applies the compatibility rules in
+   `crates/engine/src/agent/version.rs`. A compatible installed agent is reused;
+   for major 0 the pre-filter compares major.minor. A newer agent major refuses
+   the connection. An incompatible or missing agent gets the matching release
+   (`v<cli version>`), and `SHIPDECK_AGENT_BINARY` wins when set.
 4. It starts the agent with the full path through `sudo`, sends `agent/hello`,
-   and checks the protocol, major version, and exact installed label.
+   and checks the protocol, version, and installed label. A hello protocol
+   refusal on a reused install is treated as incompatible and triggers exactly
+   one reinstall.
 
 A failure stops the connection. The engine does not run operations through an
 agent that failed installation or handshake.
@@ -259,11 +262,13 @@ test. The server needs `curl` or `wget`, `sha256sum`, `awk`, `tar`, `find`,
 
 ## Development uploads
 
-`SHIPDECK_AGENT_BINARY` selects an explicit local Linux binary. The engine
-checks its ELF format and CPU, uploads it to a private user folder, and computes
-its SHA-256. Root copies it once into the private staging directory, checks the
-copied bytes and printed version, and runs only the root-owned copy. It is not
-a fallback when a published download fails.
+`SHIPDECK_AGENT_BINARY` selects an explicit local Linux binary and wins over
+any installed agent. The engine checks its ELF format and CPU, uploads it to a
+private user folder, and computes its SHA-256. Root copies it once into the
+private staging directory, verifies the copied bytes, version, and protocol,
+and installs it under `/var/lib/shipdeck/agent/v<its version>/`, even replacing
+a same-version install that speaks another protocol. It runs only the root-owned
+copy. It is not a fallback when a published download fails.
 
 ## Starting it
 

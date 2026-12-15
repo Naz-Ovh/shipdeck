@@ -111,14 +111,15 @@ On a new SSH connection, the engine starts the agent before any operation
 `crates/engine/src/agent/layout.rs:60-105`,
 `crates/engine/src/agent/version.rs:83-101`).
 
-A valid installed agent with the same major version is reused even when its
-minor or patch differs, so that server does not download anything
-(`crates/engine/src/agent/version.rs:90-96`,
-`crates/engine/src/agent/session.rs:150-153`). A server with no valid install,
-or with only an older major version, gets `Install` or `Replace`; the engine
-asks for its target and runs the installer
-(`crates/engine/src/agent/version.rs:97-101`,
-`crates/engine/src/agent/session.rs:162-179`).
+A compatible installed agent is reused when it speaks the engine's protocol.
+For major 0, the version pre-filter compares major.minor, not the major alone.
+A newer agent major refuses the connection. A hello protocol refusal on a
+reused install is treated as incompatible and triggers exactly one reinstall.
+`SHIPDECK_AGENT_BINARY` wins when set. A server with no compatible install
+gets `Install` or `Replace`; the engine asks for its target and runs the
+installer. If the matching release is missing, the connection fails, names both
+protocols, and says to set `SHIPDECK_AGENT_BINARY` to an agent built from this
+version.
 
 The installer downloads the archive and `.sha256` from the release URL
 (`crates/engine/src/agent/install.rs:189-206`). If the tag or asset is missing,
