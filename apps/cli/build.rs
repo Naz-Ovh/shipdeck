@@ -364,8 +364,8 @@ fn read(file: &str) -> Result<Node, String> {
     };
     loop {
         match reader.next()? {
-            (Event::DocumentStart(..), _) => break,
-            (Event::StreamEnd, line) => return Err(at(file, line, "the file is empty")),
+            (Event::DocumentStart { .. }, _) => break,
+            (Event::StreamEnd { .. }, line) => return Err(at(file, line, "the file is empty")),
             _ => {}
         }
     }
@@ -391,25 +391,44 @@ impl<'a> Reader<'a> {
 
     fn node(&mut self, event: Event<'a>, line: usize) -> Result<Node, String> {
         let value = match event {
-            Event::Scalar(text, _, 0, None) => Value::Text(text.into_owned()),
-            Event::SequenceStart(_, 0, None) => {
+            Event::Scalar {
+                value: text,
+                anchor_id: 0,
+                tag: None,
+                ..
+            } => Value::Text(text.into_owned()),
+            Event::SequenceStart {
+                anchor_id: 0,
+                tag: None,
+                ..
+            } => {
                 let mut items = Vec::new();
                 loop {
                     match self.next()? {
-                        (Event::SequenceEnd, _) => break,
+                        (Event::SequenceEnd { .. }, _) => break,
                         (event, line) => items.push(self.node(event, line)?),
                     }
                 }
                 Value::List(items)
             }
-            Event::MappingStart(_, 0, None) => {
+            Event::MappingStart {
+                anchor_id: 0,
+                tag: None,
+                ..
+            } => {
                 let mut entries: Vec<(String, Node)> = Vec::new();
                 loop {
                     let (event, at_line) = match self.next()? {
-                        (Event::MappingEnd, _) => break,
+                        (Event::MappingEnd { .. }, _) => break,
                         found => found,
                     };
-                    let Event::Scalar(key, _, 0, None) = event else {
+                    let Event::Scalar {
+                        value: key,
+                        anchor_id: 0,
+                        tag: None,
+                        ..
+                    } = event
+                    else {
                         return Err(at(self.file, at_line, "a key must be plain text"));
                     };
                     let key = key.into_owned();

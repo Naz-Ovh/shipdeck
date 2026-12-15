@@ -137,8 +137,8 @@ pub fn parse(text: &str) -> Result<Node, Problem> {
     loop {
         let (event, span) = reader.next()?;
         match event {
-            Event::StreamEnd => break,
-            Event::DocumentStart(..) => {
+            Event::StreamEnd { .. } => break,
+            Event::DocumentStart { .. } => {
                 if root.is_some() {
                     return Err(Problem::new("this file holds more than one document")
                         .at(Some(span))
@@ -146,7 +146,7 @@ pub fn parse(text: &str) -> Result<Node, Problem> {
                         .help("remove the `---` line and what follows it, or merge them"));
                 }
                 let (event, span) = reader.next()?;
-                if matches!(event, Event::DocumentEnd) {
+                if matches!(event, Event::DocumentEnd { .. }) {
                     continue;
                 }
                 root = Some(reader.node(event, span)?);
@@ -186,11 +186,17 @@ impl<'a> Reader<'a> {
 
     fn node(&mut self, event: Event<'a>, span: Span) -> Result<Node, Problem> {
         let (node, anchor) = match event {
-            Event::Scalar(text, style, anchor, tag) => (
+            Event::Scalar {
+                value: text,
+                style,
+                anchor_id: anchor,
+                tag,
+                ..
+            } => (
                 Node {
                     value: Value::Scalar {
                         text: text.into_owned(),
-                        plain: style == ScalarStyle::Plain,
+                        plain: matches!(style, ScalarStyle::Plain { .. }),
                         tag: tag
                             .map(|tag| tag.to_string())
                             .filter(|tag| tag.starts_with('!') && !tag.starts_with("!!")),
@@ -199,7 +205,7 @@ impl<'a> Reader<'a> {
                 },
                 anchor,
             ),
-            Event::Alias(id) => {
+            Event::Alias { anchor_id: id, .. } => {
                 let Some(found) = self.anchors.get(&id) else {
                     return Err(Problem::new("this alias names no anchor").at(Some(span)));
                 };
@@ -208,11 +214,13 @@ impl<'a> Reader<'a> {
                     span,
                 });
             }
-            Event::SequenceStart(_, anchor, _) => {
+            Event::SequenceStart {
+                anchor_id: anchor, ..
+            } => {
                 let mut items = Vec::new();
                 loop {
                     let (event, at) = self.next()?;
-                    if matches!(event, Event::SequenceEnd) {
+                    if matches!(event, Event::SequenceEnd { .. }) {
                         break;
                     }
                     items.push(self.node(event, at)?);
@@ -225,11 +233,13 @@ impl<'a> Reader<'a> {
                     anchor,
                 )
             }
-            Event::MappingStart(_, anchor, _) => {
+            Event::MappingStart {
+                anchor_id: anchor, ..
+            } => {
                 let mut entries: Vec<(Key, Node)> = Vec::new();
                 loop {
                     let (event, at) = self.next()?;
-                    if matches!(event, Event::MappingEnd) {
+                    if matches!(event, Event::MappingEnd { .. }) {
                         break;
                     }
                     let key = self.node(event, at)?;
