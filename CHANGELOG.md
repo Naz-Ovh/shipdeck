@@ -1,10 +1,10 @@
 # Changelog
 
-## 0.11.0 (2026-12-16)
+## 0.11.1 (2026-12-16)
 
 ### Upgrading from 0.9.0
 
-- **0.9.1 and 0.10.0 were never published,** so this entry also covers them.
+- **0.9.1, 0.10.0 and 0.11.0 were never published,** so this entry also covers them.
 - **Config format 2 refuses the old format.** Existing config files fail with
   unknown-key problems that name each key; there is no migration command. Add
   a root file (`root: true` and `deploys`) and make each deploy one
@@ -18,7 +18,7 @@
   `.yaml` or `.yml` file; `-c` names the root file, `-C` sets the project
   folder, and `--shipdeckfile` is removed.
 - **Schema line and old releases.** Change the schema line in each
-  `deploy.yaml` to `v0.11.0`. A rollback to a release made before format 2
+  `deploy.yaml` to `v0.11.1`. A rollback to a release made before format 2
   is refused with `this release was made before config format 2; deploy again`,
   so deploy once with format 2 before you need to roll back.
 - **`--key` is now `--key-file`.** Change scripts and CI that pass
@@ -43,6 +43,20 @@
   `sudo rm -rf /opt/shipdeck ~/.shipdeck ~/.shipdeck-agent.log` when you no
   longer need them. A server that mounts `/var` with `noexec` cannot run the
   agent.
+
+### Security
+
+- **Yanked dependencies replaced.** `ecdsa` 0.17.0 and `p521` 0.14.0 were
+  yanked for a P-521 key leak in prehash signing (RUSTSEC-2026-0662). SSH
+  signs with ordinary P-521/SHA-512, which the advisory names as safe, so you
+  do not need to rotate keys. `pin-project-lite` 0.2.17 (unsound) and
+  `serde` 1.0.229 (broken release) were yanked too. All four move to their
+  fixed releases.
+- **Dependencies on their latest releases.** `russh` 0.66 and `russh-sftp` 4
+  (still on `ring`, with the same ciphers, key exchanges and key types; DSA
+  keys could not be used before either), `granit-parser` 3.1, `rusqlite` 0.44,
+  `object` 0.41, and every other direct dependency on its newest compatible
+  release.
 
 ### Added
 
