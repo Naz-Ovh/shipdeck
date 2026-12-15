@@ -2,13 +2,7 @@ use super::*;
 use crate::config::{Pm2, Systemd};
 
 #[test]
-fn systemd_commands_are_quoted_for_the_shell() {
-    for action in [Control::Stop, Control::Start, Control::Restart] {
-        assert_eq!(
-            systemctl(action, &sh_quote("my-api")),
-            format!("systemctl {} 'my-api'", action.verb())
-        );
-    }
+fn systemd_logs_are_quoted_for_the_shell() {
     let systemd = Manager::Systemd(Systemd::default());
     assert_eq!(
         log_script(Some(&systemd), "my-api", "my-api", "sudo -n "),

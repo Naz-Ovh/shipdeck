@@ -17,9 +17,10 @@ pub use agent::{
     AgentReleaseContents, AgentReleaseContentsRequest, AgentReleaseFile, AgentReleaseFiles,
     AgentReleaseFilesRequest, AgentReleaseKind, AgentReleaseRead, AgentReleaseReadRequest,
     AgentReleases, AgentReleasesRequest, AgentRunCommand, AgentRunView, AgentService,
-    AgentServiceAction, AgentServiceControl, AgentShutdown, AgentStatus, HashCurrent,
-    HashCurrentResult, InspectWork, ProjectLock, ServerFacts, ServerFactsRequest, SwitchRelease,
-    UnpackRelease, UnpackResult, UploadPrepare, UploadReservation, WorkInspection,
+    AgentServiceAction, AgentServiceControl, AgentServiceEnded, AgentServiceLine, AgentShutdown,
+    AgentStatus, HashCurrent, HashCurrentResult, InspectWork, ProjectLock, ServerFacts,
+    ServerFactsRequest, SwitchRelease, UnpackRelease, UnpackResult, UploadPrepare,
+    UploadReservation, WorkInspection,
 };
 pub use ask::{Ask, AskRollback, AskSecret, AskTrustHost, AskUnchanged, SecretAnswer};
 pub use common::{

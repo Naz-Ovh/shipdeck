@@ -5,12 +5,17 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
+use std::thread;
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
+use shipdeck_protocol::connection::Handle;
 use shipdeck_protocol::message::agent::{
-    AgentManager, AgentOk, AgentService, AgentServiceAction, AgentServiceControl, AgentStatus,
+    AgentCommandStream, AgentManager, AgentOk, AgentService, AgentServiceAction,
+    AgentServiceControl, AgentServiceEnded, AgentServiceLine, AgentStatus, SERVICE_ENDED,
+    SERVICE_LINE,
 };
 
 /// Runs one request outside the asynchronous SSH reader.
@@ -25,8 +30,17 @@ pub(crate) async fn status(
 pub(crate) async fn control(
     login_env: crate::login_env::LoginEnv,
     request: AgentServiceControl,
+    connection: Handle,
 ) -> Result<AgentOk> {
-    tokio::task::spawn_blocking(move || control_sync(&login_env, &request)).await?
+    let view = request.view;
+    let stream_connection = connection.clone();
+    let joined =
+        tokio::task::spawn_blocking(move || control_sync(&login_env, &request, &stream_connection))
+            .await;
+    if let Some(view) = view {
+        let _ = connection.notify(SERVICE_ENDED, &AgentServiceEnded { view });
+    }
+    joined?
 }
 
 /// Refuses names that could read as an option or leave the service's unit.
@@ -55,6 +69,7 @@ fn status_sync(
 fn control_sync(
     login_env: &crate::login_env::LoginEnv,
     request: &AgentServiceControl,
+    connection: &Handle,
 ) -> Result<AgentOk> {
     let service = &request.service;
     let (dir_exists, _) = deployment(service)?;
@@ -63,7 +78,9 @@ fn control_sync(
     }
     match service.manager {
         AgentManager::Systemd => {
-            let output = run_systemctl(request.action, &service.service)?;
+            let command = run_systemctl(request.action, &service.service);
+            let stream = request.view.map(|view| (connection, view));
+            let output = run_streamed(command, stream, "systemctl")?;
             check(
                 &output,
                 &format!("{} {}", verb(request.action), service.service),
@@ -82,16 +99,18 @@ fn control_sync(
             let file = pm2_file(service)?;
             let file = file.to_str().context("the PM2 file path is not UTF-8")?;
             let environment = environment(service)?;
-            let output = pm2(
+            let mut command = pm2(
                 login_env,
                 service,
                 &[verb, file, "--only", &service.service, "--update-env"],
                 &environment,
-            )?
-            .output()
-            .context("running pm2")?;
+            )?;
+            // PM2 resolves an app's relative paths from here, as the old deploy script did.
+            command.current_dir(checked_root(&service.root)?.join("current"));
+            let stream = request.view.map(|view| (connection, view));
+            let output = run_streamed(command, stream, "pm2")?;
             check(&output, &format!("{verb} {}", service.service))?;
-            save_pm2(login_env, service, &environment)?;
+            save_pm2(login_env, service, &environment, stream)?;
         }
     }
     Ok(AgentOk {})
@@ -160,7 +179,7 @@ fn state(login_env: &crate::login_env::LoginEnv, service: &AgentService) -> Resu
 }
 
 /// Maps PM2's status words to systemd's, as the engine's own PM2 reader does.
-fn pm2_state(jlist: &str, app: &str) -> Result<String> {
+pub(crate) fn pm2_state(jlist: &str, app: &str) -> Result<String> {
     let processes: Vec<Value> = serde_json::from_str(jlist.trim()).map_err(|err| {
         let first = jlist.lines().next().unwrap_or_default();
         anyhow::anyhow!("`pm2 jlist` did not print JSON ({err}); it said: {first}")
@@ -192,7 +211,7 @@ fn pm2_state(jlist: &str, app: &str) -> Result<String> {
     .to_string())
 }
 
-fn systemctl(args: &[&str]) -> Result<Output> {
+fn systemctl_command(args: &[&str]) -> Command {
     let mut command;
     if is_root() {
         command = Command::new("systemctl");
@@ -200,11 +219,18 @@ fn systemctl(args: &[&str]) -> Result<Output> {
         command = Command::new("sudo");
         command.args(["-n", "systemctl"]);
     }
-    command.args(args).output().context("running systemctl")
+    command.args(args);
+    command
 }
 
-fn run_systemctl(action: AgentServiceAction, service: &str) -> Result<Output> {
-    systemctl(&[verb(action), service])
+fn systemctl(args: &[&str]) -> Result<Output> {
+    systemctl_command(args)
+        .output()
+        .context("running systemctl")
+}
+
+fn run_systemctl(action: AgentServiceAction, service: &str) -> Command {
+    systemctl_command(&[verb(action), service])
 }
 
 fn check(output: &Output, what: &str) -> Result<()> {
@@ -220,6 +246,86 @@ fn check(output: &Output, what: &str) -> Result<()> {
             why
         }
     )
+}
+
+/// Runs one command, streams its lines when asked, and keeps its raw output.
+fn run_streamed(
+    mut command: Command,
+    stream: Option<(&Handle, u64)>,
+    what: &str,
+) -> Result<Output> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().with_context(|| format!("running {what}"))?;
+    let stdout = child.stdout.take().context("the command has no stdout")?;
+    let stderr = child.stderr.take().context("the command has no stderr")?;
+    let (sender, receiver) = mpsc::channel();
+    let out = spawn_reader(stdout, AgentCommandStream::Stdout, sender.clone());
+    let err = spawn_reader(stderr, AgentCommandStream::Stderr, sender.clone());
+    drop(sender);
+    while let Ok((output_stream, line)) = receiver.recv() {
+        if let Some((connection, view)) = stream {
+            let _ = connection.notify(
+                SERVICE_LINE,
+                &AgentServiceLine {
+                    view,
+                    stream: output_stream,
+                    line,
+                },
+            );
+        }
+    }
+    let status = child
+        .wait()
+        .with_context(|| format!("waiting for {what}"))?;
+    let stdout = join_reader(out, what)?;
+    let stderr = join_reader(err, what)?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn spawn_reader<R: std::io::Read + Send + 'static>(
+    mut reader: R,
+    stream: AgentCommandStream,
+    sender: mpsc::Sender<(AgentCommandStream, String)>,
+) -> thread::JoinHandle<std::io::Result<Vec<u8>>> {
+    thread::spawn(move || {
+        let mut raw = Vec::new();
+        let mut chunk = [0_u8; 8 * 1024];
+        let mut line = crate::logs::LineBuffer::default();
+        loop {
+            let count = reader.read(&mut chunk)?;
+            if count == 0 {
+                break;
+            }
+            raw.extend_from_slice(&chunk[..count]);
+            for byte in &chunk[..count] {
+                if let Some(text) = line.push(*byte) {
+                    let _ = sender.send((stream, text.trim_end().to_string()));
+                }
+            }
+        }
+        if let Some(text) = line.finish() {
+            let _ = sender.send((stream, text.trim_end().to_string()));
+        }
+        Ok(raw)
+    })
+}
+
+fn join_reader(
+    handle: thread::JoinHandle<std::io::Result<Vec<u8>>>,
+    what: &str,
+) -> Result<Vec<u8>> {
+    match handle.join() {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(err)) => Err(err).with_context(|| format!("reading {what} output")),
+        Err(_) => bail!("the {what} output reader stopped"),
+    }
 }
 
 /// The PM2 ecosystem file the live release carries.
@@ -254,8 +360,12 @@ fn environment(service: &AgentService) -> Result<BTreeMap<String, String>> {
             bail!("invalid environment file path");
         }
         let path = checked_root(&service.root)?.join("current").join(file);
-        if let Ok(text) = std::fs::read(&path) {
-            environment.extend(crate::env_file::parse(&text));
+        match std::fs::read(&path) {
+            Ok(text) => environment.extend(crate::env_file::parse(&text)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(err).with_context(|| format!("reading the environment file {file}"));
+            }
         }
     }
     Ok(environment)
@@ -285,10 +395,10 @@ fn save_pm2(
     login_env: &crate::login_env::LoginEnv,
     service: &AgentService,
     environment: &BTreeMap<String, String>,
+    stream: Option<(&Handle, u64)>,
 ) -> Result<()> {
-    let output = pm2(login_env, service, &["save"], environment)?
-        .output()
-        .context("running pm2 save")?;
+    let command = pm2(login_env, service, &["save"], environment)?;
+    let output = run_streamed(command, stream, "pm2 save")?;
     check(&output, "pm2 save")
 }
 

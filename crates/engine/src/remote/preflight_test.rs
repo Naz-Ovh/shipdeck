@@ -1,14 +1,21 @@
 use super::*;
 
 #[test]
-fn reads_the_live_content_fingerprint_from_release_json() {
-    let json = r#"{  "id": "v1",  "version": "1.0.0",  "git": "abc1234",  "dirty": false,  "built_at": "t",  "deployed_by": "me",  "content": "sha256:ab"}"#;
-    assert_eq!(content(json).as_deref(), Some("sha256:ab"));
-    // A release from before fingerprints, none at all, or a damaged file.
-    assert_eq!(
-        content(&json.replace(r#",  "content": "sha256:ab""#, "")),
-        None
-    );
-    assert_eq!(content(""), None);
-    assert_eq!(content("{\"content\": "), None);
+fn reads_any_pm2_version() {
+    for (version, major) in [
+        ("2.10.4", 2),
+        ("5.4.3", 5),
+        ("6.0.14", 6),
+        ("7.0.4", 7),
+        ("8.0.0", 8),
+    ] {
+        assert_eq!(
+            parse_version(&format!("{version}\n")),
+            Ok((version.to_string(), major))
+        );
+    }
+    for odd in ["", "6", "6.0", "6.0.x", "notice\n6.0.8"] {
+        let err = parse_version(odd).unwrap_err();
+        assert!(err.contains("did not print a version"), "{odd:?}: {err}");
+    }
 }

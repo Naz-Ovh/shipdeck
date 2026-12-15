@@ -1,10 +1,10 @@
 //! The releases on the server: listing them, and keeping the newest `open`
 //! unpacked and the next `compressed` only as their backup.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use super::{Server, ensure_id};
-use crate::config::{Keep, Manager};
+use crate::config::Keep;
 use crate::deploy::report::Reporter;
 use crate::release::{Manifest, ReleaseName, is_safe_id};
 
@@ -232,42 +232,14 @@ echo \"current=$(readlink {dir}/current 2>/dev/null)\"",
                 active: "static".into(),
             });
         }
-        if let Some(agent) = self.session.agent() {
-            let status = agent.service_status(&self.agent_service()?).await?;
-            return Ok(Status {
-                dir_exists: status.dir_exists,
-                current: status.current,
-                active: status.active,
-            });
-        }
-        let script = format!(
-            "if [ -d {dir} ]; then echo dir=yes; else echo dir=no; fi
-echo \"current=$(readlink {dir}/current 2>/dev/null)\"
-echo \"active=$(systemctl is-active {svc} 2>&1 | head -n1)\"",
-            dir = self.q_dir(),
-            svc = self.q_service(),
-        );
-        let out = self.session.exec(&script).await?;
-        let values = super::pairs(&out.stdout);
-        let get = |key: &str| {
-            values
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map(|(_, v)| v.trim().to_string())
-                .unwrap_or_default()
+        let Some(agent) = self.session.agent() else {
+            bail!("the shipdeck agent is not connected");
         };
-        let current = get("current");
-        let active = match self.manager {
-            None => "static".into(),
-            Some(Manager::Systemd(_)) => get("active"),
-            Some(Manager::Pm2(_)) => self.pm2_state().await?.0,
-            Some(Manager::Oxmgr(_)) => "oxmgr".into(),
-        };
+        let status = agent.service_status(&self.agent_service()?).await?;
         Ok(Status {
-            dir_exists: get("dir") == "yes",
-            current: (!current.is_empty())
-                .then(|| current.rsplit('/').next().unwrap_or(&current).to_string()),
-            active,
+            dir_exists: status.dir_exists,
+            current: status.current,
+            active: status.active,
         })
     }
 

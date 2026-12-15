@@ -40,6 +40,7 @@ pub struct Agent {
     pub(super) operator: String,
     pub(super) logs: LogViews,
     pub(super) commands: super::ops::CommandRuns,
+    pub(super) services: super::ops::ServiceLines,
     /// Set when the reader task sees the agent's stream end.
     done: Arc<Notify>,
     /// The token of the project lock this engine holds through the agent.
@@ -78,6 +79,8 @@ impl Agent {
         let watched = Arc::clone(&logs);
         let commands = super::ops::CommandRuns::default();
         let watched_commands = commands.clone();
+        let services = super::ops::ServiceLines::default();
+        let watched_services = services.clone();
         let done = Arc::new(Notify::new());
         let ended = Arc::clone(&done);
         let task = tokio::spawn(async move {
@@ -91,6 +94,7 @@ impl Agent {
                 {
                     super::ops::deliver_log(&watched, &method, &params);
                     super::ops::deliver_command(&watched_commands, &method, &params);
+                    super::ops::deliver_service_line(&watched_services, &method, &params);
                 }
             }
             watched
@@ -98,6 +102,7 @@ impl Agent {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clear();
             watched_commands.close();
+            watched_services.close();
             ended.notify_one();
         });
 
@@ -112,6 +117,7 @@ impl Agent {
             operator: session.user.clone(),
             logs,
             commands,
+            services,
             done,
             lock_token: Mutex::new(None),
         };
@@ -311,13 +317,22 @@ impl Agent {
     /// # Errors
     /// Returns an error when the agent cannot read a system fact.
     pub async fn server_facts(&self, disk_path: &str) -> Result<ServerFacts> {
+        self.server_facts_with(&ServerFactsRequest {
+            disk_path: disk_path.to_string(),
+            user: String::new(),
+            service: None,
+            tools: Vec::new(),
+        })
+        .await
+    }
+
+    /// Reads server facts for one deployment and execution user.
+    ///
+    /// # Errors
+    /// Returns an error when the agent cannot read a system fact.
+    pub async fn server_facts_with(&self, request: &ServerFactsRequest) -> Result<ServerFacts> {
         self.handle
-            .request(
-                SERVER_FACTS,
-                &ServerFactsRequest {
-                    disk_path: disk_path.to_string(),
-                },
-            )
+            .request(SERVER_FACTS, request)
             .await
             .context("reading server information")
     }
@@ -373,6 +388,7 @@ impl Agent {
 impl Drop for Agent {
     fn drop(&mut self) {
         self.commands.close();
+        self.services.close();
         self.logs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

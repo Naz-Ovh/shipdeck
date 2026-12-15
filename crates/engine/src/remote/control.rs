@@ -39,11 +39,6 @@ fn journal_follow(service: &str) -> String {
     format!("journalctl -u {service} -f -n {LOG_LINES} --no-pager")
 }
 
-/// The systemd command for `action`.
-fn systemctl(action: Control, service: &str) -> String {
-    format!("systemctl {} {service}", action.verb())
-}
-
 /// What follows the log: the journal through `sudo` (empty for root), or
 /// PM2's own logs.
 fn log_script(manager: Option<&Manager>, service: &str, pm2_app: &str, sudo: &str) -> String {
@@ -105,35 +100,17 @@ impl Server {
         if self.is_static() {
             bail!("a static site has no process to {}", action.verb());
         }
-        if let Some(agent) = self.session.agent() {
-            let action = match action {
-                Control::Stop => AgentServiceAction::Stop,
-                Control::Start => AgentServiceAction::Start,
-                Control::Restart => AgentServiceAction::Restart,
-            };
-            agent
-                .service_control(&self.agent_service()?, action)
-                .await?;
-            return Ok(());
-        }
-        let script = match self.manager {
-            None => return Ok(()),
-            Some(Manager::Oxmgr(_)) => bail!("oxmgr is not built yet"),
-            Some(Manager::Systemd(_)) => {
-                let command = systemctl(action, &self.q_service());
-                format!("{}{command}", self.sudo())
-            }
-            Some(Manager::Pm2(_)) => match action {
-                Control::Stop => format!("pm2 stop {}", sh_quote(&self.process)),
-                Control::Start if self.pm2_state().await?.0 == "active" => return Ok(()),
-                Control::Start => self.pm2_script("start"),
-                Control::Restart => self.pm2_script("startOrReload"),
-            },
+        let Some(agent) = self.session.agent() else {
+            bail!("the shipdeck agent is not connected");
         };
-        self.session
-            .exec(&script)
-            .await?
-            .check(&format!("{} {}", action.verb(), self.process))?;
+        let action = match action {
+            Control::Stop => AgentServiceAction::Stop,
+            Control::Start => AgentServiceAction::Start,
+            Control::Restart => AgentServiceAction::Restart,
+        };
+        agent
+            .service_control(&self.agent_service()?, action)
+            .await?;
         Ok(())
     }
 

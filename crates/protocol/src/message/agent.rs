@@ -40,6 +40,8 @@ pub const SERVER_FACTS: &str = "agent/server_facts";
 /// Read the service's state or change it.
 pub const SERVICE_STATUS: &str = "agent/service_status";
 pub const SERVICE_CONTROL: &str = "agent/service_control";
+pub const SERVICE_LINE: &str = "agent/service_line";
+pub const SERVICE_ENDED: &str = "agent/service_ended";
 /// The releases and backups in the deployment folder.
 pub const RELEASES_LIST: &str = "agent/releases_list";
 /// Link shared folders into a prepared release.
@@ -73,6 +75,15 @@ pub const RELEASE_DROP: &str = "agent/release_drop";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ServerFactsRequest {
     pub disk_path: String,
+    /// The account whose login environment and permissions are used.
+    #[serde(default)]
+    pub user: String,
+    /// The service to inspect, when the deployment has a process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<AgentService>,
+    /// Programs to find on the user's PATH; empty asks for the usual tools.
+    #[serde(default)]
+    pub tools: Vec<String>,
 }
 
 /// Current Linux system information; byte counts are in bytes.
@@ -92,6 +103,31 @@ pub struct ServerFacts {
     pub tools: BTreeMap<String, Option<String>>,
     pub notes: Vec<String>,
     pub agent_version: String,
+    /// The glibc version `ldd --version` reports, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glibc: Option<String>,
+    /// Whether the deployment folder exists and the execution user may write it.
+    #[serde(default)]
+    pub dir_exists: bool,
+    #[serde(default)]
+    pub dir_writable: bool,
+    /// Free bytes on the filesystem behind the deployment folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_bytes: Option<u64>,
+    /// The release `current` points to, and its content fingerprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    /// The service's state in systemd's words.
+    #[serde(default)]
+    pub active: String,
+    /// `systemctl is-active` for the service name, whichever manager it uses.
+    #[serde(default)]
+    pub systemd: String,
+    /// `pm2 -v` output when PM2 is the service's manager.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pm2_version: Option<String>,
 }
 
 /// The uploaded bundle and its reuse lists.
@@ -197,6 +233,23 @@ pub enum AgentServiceAction {
 pub struct AgentServiceControl {
     pub service: AgentService,
     pub action: AgentServiceAction,
+    /// When set, output lines arrive as `agent/service_line` with this id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<u64>,
+}
+
+/// One output line from a service change asked to stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentServiceLine {
+    pub view: u64,
+    pub stream: AgentCommandStream,
+    pub line: String,
+}
+
+/// Every output line of a streamed service change has been sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentServiceEnded {
+    pub view: u64,
 }
 
 /// `agent/logs_follow`: the service's log, from its last lines.
@@ -204,6 +257,9 @@ pub struct AgentServiceControl {
 pub struct AgentLogsFollow {
     pub service: AgentService,
     pub lines: u32,
+    /// Follow new lines; false prints the recent lines and ends.
+    #[serde(default = "default_true")]
+    pub follow: bool,
 }
 
 /// The agent's id for one followed log.

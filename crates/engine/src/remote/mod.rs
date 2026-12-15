@@ -10,7 +10,6 @@ mod delta;
 mod health;
 mod inspect;
 mod lease;
-mod pm2;
 mod preflight;
 mod releases;
 
@@ -19,15 +18,14 @@ pub use control::{Control, log_command};
 pub use delta::Unpacked;
 pub use health::{HttpCheck, Probe};
 pub use inspect::{FileInfo, FileKind, FileText, READ_CAP, ReleaseContents, Source};
-pub use pm2::{PM2_NEWEST_MAJOR, app_state, parse_version};
-pub use preflight::Facts;
+pub use preflight::{Facts, PM2_NEWEST_MAJOR, parse_version};
 pub use releases::{Kind, Listing, ReleaseEntry, RotationPlan, Status, plan_rotation};
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::agent::AgentCommandEvent;
 use crate::config::{Deployment, Manager, ManagerKind, release_path};
@@ -35,7 +33,7 @@ use crate::deploy::report::{LogKind, Reporter};
 use crate::release::is_safe_id;
 use crate::ssh::{Output, Session, Stream, sh_quote};
 use shipdeck_protocol::message::agent::{
-    AgentCommandStream, AgentManager, AgentRunCommand, AgentService,
+    AgentCommandStream, AgentManager, AgentRunCommand, AgentService, AgentServiceAction,
 };
 
 /// One deployment folder, and optionally one app's process inside it.
@@ -379,49 +377,36 @@ echo \"current -> $(readlink current)\"",
     pub async fn restart(&self, report: &Reporter) -> Result<()> {
         match self.manager {
             None => return Ok(()),
-            Some(Manager::Pm2(_)) => {
-                let script = self.pm2_script("startOrReload");
-                self.run(&format!("reload {} in pm2", self.process), &script, report)
-                    .await?;
-                return Ok(());
-            }
             Some(Manager::Oxmgr(_)) => bail!("oxmgr is not built yet"),
-            Some(Manager::Systemd(_)) => {}
+            Some(Manager::Pm2(_)) => report.log(
+                LogKind::Command,
+                format!("{} › reload {} in pm2", self.session.label, self.process),
+            ),
+            Some(Manager::Systemd(_)) => report.log(
+                LogKind::Command,
+                format!("{} › restart {}", self.session.label, self.process),
+            ),
         }
-        let script = format!("{}systemctl restart {}", self.sudo(), self.q_service());
-        self.run(&format!("restart {}", self.process), &script, report)
-            .await?;
-        Ok(())
-    }
-
-    /// `pm2 <verb>` on `current`'s PM2 file, for this app only, with the
-    /// service's environment loaded; then `pm2 save`.
-    fn pm2_script(&self, verb: &str) -> String {
-        let current = format!("{}/current", self.dir);
-        let file = sh_quote(&format!("{current}/{}", self.pm2_file));
-        let env_file = self
-            .env_file
-            .as_ref()
-            .map(|file| format!("{current}/{file}"));
-        let env = CommandEnv {
-            service: self.env.clone(),
-            env_file: None,
-            vars: Vec::new(),
+        let Some(agent) = self.session.agent() else {
+            bail!("the shipdeck agent is not connected");
         };
-        let mut script = env_prelude(&current, &env, env_file);
-        let _ = write!(
-            script,
-            "[ -f {file} ] || {{ echo {missing} >&2; exit 1; }}
-pm2 {verb} {file} --only {app} --update-env
-pm2 save
-",
-            missing = sh_quote(&format!(
-                "this release has no {}; was it deployed with systemd?",
-                self.pm2_file
-            )),
-            app = sh_quote(&self.process),
-        );
-        script
+        let service = self.agent_service()?;
+        let what = if self.manager_kind() == Some(ManagerKind::Pm2) {
+            format!("reload {} in pm2", self.process)
+        } else {
+            format!("restart {}", self.process)
+        };
+        agent
+            .service_control_stream(&service, AgentServiceAction::Restart, |stream, line| {
+                let kind = match stream {
+                    AgentCommandStream::Stdout => LogKind::Out,
+                    AgentCommandStream::Stderr => LogKind::Err,
+                };
+                report.log(kind, line);
+            })
+            .await
+            .with_context(|| what)?;
+        Ok(())
     }
 
     /// Links each shared folder into `releases/<id>`, creating it in
@@ -592,40 +577,17 @@ echo {done}
     /// # Errors
     /// Returns an error when the log command cannot run.
     pub async fn journal(&self) -> Result<Vec<String>> {
-        let script = match self.manager {
-            Some(Manager::Systemd(_)) => format!(
-                "{}journalctl -u {} -n 30 --no-pager 2>&1",
-                self.sudo(),
-                self.q_service()
-            ),
-            Some(Manager::Pm2(_)) => format!(
-                "pm2 logs {} --lines 30 --nostream --raw 2>&1",
-                sh_quote(&self.process)
-            ),
+        match self.manager {
+            Some(Manager::Systemd(_) | Manager::Pm2(_)) => {}
             Some(Manager::Oxmgr(_)) | None => {
                 bail!("a static site has no process logs; nginx keeps its own in /var/log/nginx")
             }
+        }
+        let Some(agent) = self.session.agent() else {
+            bail!("the shipdeck agent is not connected");
         };
-        let out = self.session.exec(&script).await?;
-        Ok(out.stdout.lines().map(str::to_string).collect())
+        agent.recent_logs(&self.agent_service()?, 30).await
     }
-}
-
-/// `set -e`, `cd dir`, then `env` exported: `process.env`, then `env_file`
-/// (as systemd reads it), then `vars`.
-fn env_prelude(dir: &str, env: &CommandEnv, env_file: Option<String>) -> String {
-    let mut script = format!("set -e\ncd {}\n", sh_quote(dir));
-    for (key, value) in &env.service {
-        let _ = writeln!(script, "export {key}={}", sh_quote(value));
-    }
-    if let Some(file) = env_file {
-        script.push_str(ENV_FILE_READER);
-        let _ = writeln!(script, "shipdeck_env {}", sh_quote(&file));
-    }
-    for (key, value) in &env.vars {
-        let _ = writeln!(script, "export {key}={}", sh_quote(value));
-    }
-    script
 }
 
 /// Where a command from the deploy file runs on the server.
@@ -661,31 +623,6 @@ pub struct CommandEnv {
     /// `SHIPDECK_*`.
     pub vars: Vec<(String, String)>,
 }
-
-/// Exports the `KEY=value` lines of a file the way systemd's
-/// `EnvironmentFile=` reads them: comments and blank lines skipped, an
-/// optional `export`, one pair of surrounding quotes removed, nothing
-/// expanded. A missing file is skipped.
-const ENV_FILE_READER: &str = r#"shipdeck_env() {
-  [ -f "$1" ] || return 0
-  cr=$(printf '\r')
-  while IFS= read -r line || [ -n "$line" ]; do
-    line=${line%"$cr"}
-    line=${line#"${line%%[![:space:]]*}"}
-    case $line in ''|'#'*|';'*) continue ;; esac
-    line=${line#export }
-    key=${line%%=*}
-    [ "$key" = "$line" ] && continue
-    value=${line#*=}
-    case $key in ''|[0-9]*|*[!A-Za-z0-9_]*) continue ;; esac
-    case $value in
-      \"*\") value=${value#\"}; value=${value%\"} ;;
-      \'*\') value=${value#\'}; value=${value%\'} ;;
-    esac
-    export "$key=$value"
-  done < "$1"
-}
-"#;
 
 /// Removes `releases/<id>`, everything sent to make it, and its backup.
 fn discard_script(dir: &str, id: &str) -> String {

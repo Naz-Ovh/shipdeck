@@ -96,12 +96,13 @@ fn command(
                 command.args(["-n", "journalctl"]);
                 command
             };
-            command
-                .arg("-u")
-                .arg(&service.service)
-                .args(["-f", "-n"])
-                .arg(request.lines.to_string())
-                .arg("--no-pager");
+            command.arg("-u").arg(&service.service);
+            if request.follow {
+                command.args(["-f", "-n"]);
+            } else {
+                command.arg("-n");
+            }
+            command.arg(request.lines.to_string()).arg("--no-pager");
             command
         }
         AgentManager::Pm2 => {
@@ -111,12 +112,15 @@ fn command(
             let login = crate::identity::resolve(login_env, &service.user)?;
             let program = login.pm2.clone().unwrap_or_else(|| "pm2".to_string());
             let lines = request.lines.to_string();
-            let std_command = crate::identity::command(
+            let mut std_command = crate::identity::command(
                 &login,
                 &program,
                 &["logs", &service.service, "--raw", "--lines", &lines],
                 &std::collections::BTreeMap::new(),
             );
+            if !request.follow {
+                std_command.arg("--nostream");
+            }
             tokio::process::Command::from(std_command)
         }
     };

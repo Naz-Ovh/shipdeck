@@ -547,6 +547,11 @@
     "AgentLogsFollow": {
       "description": "`agent/logs_follow`: the service's log, from its last lines.",
       "properties": {
+        "follow": {
+          "default": true,
+          "description": "Follow new lines; false prints the recent lines and ends.",
+          "type": "boolean"
+        },
         "lines": {
           "format": "uint32",
           "minimum": 0,
@@ -975,6 +980,15 @@
         },
         "service": {
           "$ref": "#/definitions/AgentService"
+        },
+        "view": {
+          "description": "When set, output lines arrive as `agent/service_line` with this id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -982,6 +996,44 @@
         "action"
       ],
       "title": "AgentServiceControl",
+      "type": "object"
+    },
+    "AgentServiceEnded": {
+      "description": "Every output line of a streamed service change has been sent.",
+      "properties": {
+        "view": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "view"
+      ],
+      "title": "AgentServiceEnded",
+      "type": "object"
+    },
+    "AgentServiceLine": {
+      "description": "One output line from a service change asked to stream.",
+      "properties": {
+        "line": {
+          "type": "string"
+        },
+        "stream": {
+          "$ref": "#/definitions/AgentCommandStream"
+        },
+        "view": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "view",
+        "stream",
+        "line"
+      ],
+      "title": "AgentServiceLine",
       "type": "object"
     },
     "AgentShutdown": {
@@ -2293,16 +2345,43 @@
     "ServerFacts": {
       "description": "Current Linux system information; byte counts are in bytes.",
       "properties": {
+        "active": {
+          "default": "",
+          "description": "The service's state in systemd's words.",
+          "type": "string"
+        },
         "agent_version": {
           "type": "string"
         },
         "arch": {
           "type": "string"
         },
+        "content": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "cpu_count": {
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "current": {
+          "description": "The release `current` points to, and its content fingerprint.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dir_exists": {
+          "default": false,
+          "description": "Whether the deployment folder exists and the execution user may write it.",
+          "type": "boolean"
+        },
+        "dir_writable": {
+          "default": false,
+          "type": "boolean"
         },
         "disk_available": {
           "format": "uint64",
@@ -2317,6 +2396,22 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "free_bytes": {
+          "description": "Free bytes on the filesystem behind the deployment folder.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "glibc": {
+          "description": "The glibc version `ldd --version` reports, when there is one.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "kernel": {
           "type": "string"
@@ -2338,6 +2433,18 @@
           "type": "array"
         },
         "os": {
+          "type": "string"
+        },
+        "pm2_version": {
+          "description": "`pm2 -v` output when PM2 is the service's manager.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "systemd": {
+          "default": "",
+          "description": "`systemctl is-active` for the service name, whichever manager it uses.",
           "type": "string"
         },
         "tools": {
@@ -2377,6 +2484,30 @@
       "description": "The absolute path whose filesystem should be measured.",
       "properties": {
         "disk_path": {
+          "type": "string"
+        },
+        "service": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AgentService"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The service to inspect, when the deployment has a process."
+        },
+        "tools": {
+          "default": [],
+          "description": "Programs to find on the user's PATH; empty asks for the usual tools.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "user": {
+          "default": "",
+          "description": "The account whose login environment and permissions are used.",
           "type": "string"
         }
       },

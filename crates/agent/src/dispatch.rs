@@ -71,10 +71,23 @@ pub(crate) async fn request(
             environment_operation(connection, id, params, login_env, crate::service::status)
                 .await?;
         }
-        SERVICE_CONTROL => {
-            environment_operation(connection, id, params, login_env, crate::service::control)
-                .await?;
-        }
+        SERVICE_CONTROL => match serde_json::from_value(params) {
+            Ok(asked) => {
+                let env = login_env.clone();
+                let handle = connection.clone();
+                match crate::service::control(env, asked, handle).await {
+                    Ok(result) => connection.answer(id, &result)?,
+                    Err(err) => connection.answer_error(
+                        id,
+                        ErrorObject::new(code::INTERNAL_ERROR, format!("{err:#}")),
+                    )?,
+                }
+            }
+            Err(err) => {
+                connection
+                    .answer_error(id, ErrorObject::new(code::INVALID_PARAMS, err.to_string()))?;
+            }
+        },
         CLEANUP_WORK => operation(connection, id, params, crate::cleanup::cleanup).await?,
         DISCARD_RELEASE => operation(connection, id, params, crate::cleanup::discard).await?,
         LOGS_FOLLOW => match serde_json::from_value(params) {

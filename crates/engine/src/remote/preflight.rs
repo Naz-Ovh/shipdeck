@@ -1,13 +1,29 @@
 //! What the server looks like before anything is touched.
 
-use std::fmt::Write as _;
+use anyhow::{Result, bail};
 
-use anyhow::Result;
-
-use super::{Server, pairs};
+use super::Server;
 use crate::build::{GlibcVersion, normalize_arch};
-use crate::config::{Manager, ManagerKind};
-use crate::ssh::sh_quote;
+use shipdeck_protocol::message::agent::{ServerFacts, ServerFactsRequest};
+
+/// The newest PM2 major version shipdeck is tested with. shipdeck uses
+/// only PM2's basic commands, so a newer one still deploys; preflight
+/// warns that it is untested.
+pub const PM2_NEWEST_MAJOR: u64 = 7;
+
+/// Reads the output of `pm2 -v`, which is the version alone, as the
+/// version and its major number.
+///
+/// # Errors
+/// Returns an error when the output is not a three-part version number.
+pub fn parse_version(output: &str) -> Result<(String, u64), String> {
+    let version = output.trim();
+    let parts: Option<Vec<u64>> = version.split('.').map(|part| part.parse().ok()).collect();
+    let Some([major, _, _]) = parts.as_deref() else {
+        return Err(format!("`pm2 -v` did not print a version: {version:?}"));
+    };
+    Ok((version.to_string(), *major))
+}
 
 #[derive(Debug, Clone)]
 pub struct Facts {
@@ -46,94 +62,53 @@ impl Facts {
     }
 }
 
-/// The `content` of a `release.json` read as one line.
-pub(super) fn content(json: &str) -> Option<String> {
-    let manifest: serde_json::Value = serde_json::from_str(json).ok()?;
-    Some(manifest.get("content")?.as_str()?.to_string())
-}
-
 impl Server {
+    /// The facts request for this handle and the user preflight acts as.
+    pub(crate) fn facts_request(&self, tools: &[String]) -> Result<ServerFactsRequest> {
+        let service = if self.manager.is_some() {
+            Some(self.agent_service()?)
+        } else {
+            None
+        };
+        Ok(ServerFactsRequest {
+            disk_path: self.dir.clone(),
+            user: self.session.user.clone(),
+            service,
+            tools: tools.to_vec(),
+        })
+    }
+
     /// Looks the server over, finding each of `tools` on its PATH.
     ///
     /// # Errors
     /// Returns an error when the server cannot be inspected.
     pub async fn facts(&self, tools: &[String]) -> Result<Facts> {
-        let mut lookups = String::new();
-        for tool in tools {
-            let q = sh_quote(tool);
-            let _ = writeln!(
-                lookups,
-                "printf 'tool=%s:%s\\n' {q} \"$(command -v {q} 2>/dev/null)\""
-            );
-        }
-        let script = format!(
-            "dir={dir}
-echo \"arch=$(uname -m)\"
-echo \"glibc=$(ldd --version 2>&1 | head -n1 | grep -o '[0-9][0-9.]*$')\"
-if [ -d \"$dir\" ]; then echo dir=yes; else echo dir=no; fi
-if [ -w \"$dir\" ]; then echo writable=yes; else echo writable=no; fi
-p=\"$dir\"; while [ ! -d \"$p\" ]; do p=$(dirname \"$p\"); done
-echo \"free_kb=$(df -Pk \"$p\" | awk 'NR==2 {{print $4}}')\"
-echo \"current=$(readlink \"$dir/current\" 2>/dev/null)\"
-echo \"manifest=$(tr -d '\\n' 2>/dev/null < \"$dir/current/.shipdeck/release.json\")\"
-echo \"active=$(systemctl is-active {svc} 2>&1 | head -n1)\"
-{pm2}{lookups}",
-            dir = self.q_dir(),
-            svc = self.q_service(),
-            pm2 = if self.manager_kind() == Some(ManagerKind::Pm2) {
-                "echo \"pm2=$(pm2 -v 2>/dev/null | tail -n1)\"\n"
-            } else {
-                ""
-            },
-        );
-        let out = self
-            .session
-            .exec(&script)
-            .await?
-            .check("checking the server")?;
-        let values = pairs(&out.stdout);
-        let get = |key: &str| {
-            values
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map(|(_, v)| v.trim().to_string())
-                .unwrap_or_default()
+        let Some(agent) = self.session.agent() else {
+            bail!("the shipdeck agent is not connected");
         };
+        let request = self.facts_request(tools)?;
+        let found = agent.server_facts_with(&request).await?;
+        Ok(from_agent(found, tools))
+    }
+}
 
-        let systemd = get("active");
-        let active = match self.manager {
-            None => "static".into(),
-            Some(Manager::Systemd(_)) => systemd.clone(),
-            Some(Manager::Pm2(_)) => self.pm2_state().await?.0,
-            Some(Manager::Oxmgr(_)) => "oxmgr".into(),
-        };
-        Ok(Facts {
-            arch: normalize_arch(&get("arch")),
-            glibc: GlibcVersion::parse(&get("glibc")),
-            dir_exists: get("dir") == "yes",
-            dir_writable: get("writable") == "yes",
-            free_bytes: get("free_kb").parse::<u64>().ok().map(|kb| kb * 1024),
-            current: Some(get("current"))
-                .filter(|c| !c.is_empty())
-                .map(|c| c.rsplit('/').next().unwrap_or(&c).to_string()),
-            content: content(&get("manifest")),
-            active,
-            systemd,
-            pm2_version: (self.manager_kind() == Some(ManagerKind::Pm2)).then(|| get("pm2")),
-            tools: tools
-                .iter()
-                .map(|tool| {
-                    let path = values
-                        .iter()
-                        .filter(|(k, _)| *k == "tool")
-                        .filter_map(|(_, v)| v.split_once(':'))
-                        .find(|(name, _)| name == tool)
-                        .map(|(_, path)| path.trim().to_string())
-                        .filter(|path| !path.is_empty());
-                    (tool.clone(), path)
-                })
-                .collect(),
-        })
+/// The engine's preflight facts from the agent's answer.
+fn from_agent(found: ServerFacts, requested: &[String]) -> Facts {
+    Facts {
+        arch: normalize_arch(&found.arch),
+        glibc: found.glibc.as_deref().and_then(GlibcVersion::parse),
+        dir_exists: found.dir_exists,
+        dir_writable: found.dir_writable,
+        free_bytes: found.free_bytes,
+        current: found.current,
+        content: found.content,
+        active: found.active,
+        systemd: found.systemd,
+        pm2_version: found.pm2_version,
+        tools: requested
+            .iter()
+            .map(|tool| (tool.clone(), found.tools.get(tool).cloned().flatten()))
+            .collect(),
     }
 }
 

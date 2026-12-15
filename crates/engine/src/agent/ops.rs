@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use shipdeck_protocol::message::agent::{
     AgentBackupCreate, AgentBackupCreated, AgentBackupRestore, AgentCleaned, AgentCleanupWork,
@@ -13,11 +13,11 @@ use shipdeck_protocol::message::agent::{
     AgentLogsStop, AgentLogsView, AgentOk, AgentReleaseContents, AgentReleaseContentsRequest,
     AgentReleaseFile, AgentReleaseFilesRequest, AgentReleaseRead, AgentReleaseReadRequest,
     AgentReleases, AgentReleasesRequest, AgentRunCommand, AgentRunView, AgentService,
-    AgentServiceAction, AgentServiceControl, AgentStatus, BACKUP_CREATE, BACKUP_RESTORE,
-    CLEANUP_WORK, COMMAND_ENDED, COMMAND_LEASE, COMMAND_LINE, DISCARD_RELEASE, EVENT_APPEND,
-    EVENTS_AFTER, EVENTS_RECENT, LINK_SHARED, LOGS_FOLLOW, LOGS_STOP, RELEASE_CONTENTS,
-    RELEASE_DROP, RELEASE_FILES, RELEASE_READ_FILE, RELEASES_LIST, RUN_COMMAND, SERVICE_CONTROL,
-    SERVICE_STATUS,
+    AgentServiceAction, AgentServiceControl, AgentServiceEnded, AgentServiceLine, AgentStatus,
+    BACKUP_CREATE, BACKUP_RESTORE, CLEANUP_WORK, COMMAND_ENDED, COMMAND_LEASE, COMMAND_LINE,
+    DISCARD_RELEASE, EVENT_APPEND, EVENTS_AFTER, EVENTS_RECENT, LINK_SHARED, LOGS_FOLLOW,
+    LOGS_STOP, RELEASE_CONTENTS, RELEASE_DROP, RELEASE_FILES, RELEASE_READ_FILE, RELEASES_LIST,
+    RUN_COMMAND, SERVICE_CONTROL, SERVICE_ENDED, SERVICE_LINE, SERVICE_STATUS,
 };
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
@@ -113,6 +113,73 @@ impl CommandRuns {
     }
 }
 
+/// One event from a streaming service change.
+pub(super) enum ServiceEvent {
+    Line {
+        stream: AgentCommandStream,
+        line: String,
+    },
+    Ended,
+}
+
+/// The receivers of this connection's streaming service changes.
+#[derive(Clone, Default)]
+pub(super) struct ServiceLines {
+    inner: Arc<Mutex<ServiceLinesInner>>,
+}
+
+#[derive(Default)]
+struct ServiceLinesInner {
+    next: u64,
+    closed: bool,
+    senders: HashMap<u64, UnboundedSender<ServiceEvent>>,
+}
+
+impl ServiceLines {
+    fn lock(&self) -> MutexGuard<'_, ServiceLinesInner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn open(&self) -> Result<(u64, UnboundedReceiver<ServiceEvent>)> {
+        let mut inner = self.lock();
+        if inner.closed {
+            bail!("the agent connection ended");
+        }
+        inner.next = inner
+            .next
+            .checked_add(1)
+            .context("service view ids exhausted")?;
+        let view = inner.next;
+        let (sender, receiver) = mpsc::unbounded_channel();
+        inner.senders.insert(view, sender);
+        Ok((view, receiver))
+    }
+
+    fn remove(&self, view: u64) {
+        self.lock().senders.remove(&view);
+    }
+
+    fn deliver_line(&self, view: u64, stream: AgentCommandStream, line: String) {
+        let inner = self.lock();
+        if let Some(sender) = inner.senders.get(&view) {
+            let _ = sender.send(ServiceEvent::Line { stream, line });
+        }
+    }
+
+    fn deliver_ended(&self, view: u64) {
+        let inner = self.lock();
+        if let Some(sender) = inner.senders.get(&view) {
+            let _ = sender.send(ServiceEvent::Ended);
+        }
+    }
+
+    pub(super) fn close(&self) {
+        let mut inner = self.lock();
+        inner.closed = true;
+        inner.senders.clear();
+    }
+}
+
 impl Agent {
     /// Reads the service's live state through the agent.
     ///
@@ -141,11 +208,59 @@ impl Agent {
                 &AgentServiceControl {
                     service: service.clone(),
                     action,
+                    view: None,
                 },
             )
             .await
             .context("changing the service")?;
         Ok(())
+    }
+
+    /// Stops, starts or restarts the service, handing each output line to
+    /// `on_line` as it arrives.
+    ///
+    /// # Errors
+    /// Returns an error if the service tools refuse the change or the
+    /// connection ends first.
+    pub async fn service_control_stream(
+        &self,
+        service: &AgentService,
+        action: AgentServiceAction,
+        mut on_line: impl FnMut(AgentCommandStream, &str),
+    ) -> Result<()> {
+        let (view, mut lines) = self.services.open()?;
+        let asked = AgentServiceControl {
+            service: service.clone(),
+            action,
+            view: Some(view),
+        };
+        let request = self.handle.request::<_, AgentOk>(SERVICE_CONTROL, &asked);
+        tokio::pin!(request);
+        let mut result = None;
+        let mut ended = false;
+        loop {
+            tokio::select! {
+                answer = &mut request, if result.is_none() => {
+                    result = Some(
+                        answer
+                            .map(|_| ())
+                            .context("changing the service"),
+                    );
+                }
+                event = lines.recv(), if !ended => match event {
+                    Some(ServiceEvent::Line { stream, line }) => on_line(stream, &line),
+                    Some(ServiceEvent::Ended) => ended = true,
+                    None => {
+                        self.services.remove(view);
+                        bail!("the agent connection ended while changing the service");
+                    }
+                },
+            }
+            if ended && let Some(result) = result {
+                self.services.remove(view);
+                return result;
+            }
+        }
     }
 
     /// Lists the releases and backups in one deployment folder.
@@ -433,6 +548,36 @@ impl Agent {
         service: &AgentService,
         lines: u32,
     ) -> Result<(u64, UnboundedReceiver<AgentLogEvent>)> {
+        self.open_log_mode(service, lines, true).await
+    }
+
+    /// Reads the service's last lines without following, through the agent.
+    ///
+    /// # Errors
+    /// Returns an error if the log command cannot run or the connection ends.
+    pub async fn recent_logs(&self, service: &AgentService, lines: u32) -> Result<Vec<String>> {
+        let (_, mut events) = self.open_log_mode(service, lines, false).await?;
+        let mut collected = Vec::new();
+        loop {
+            match events.recv().await {
+                Some(AgentLogEvent::Line(line)) => collected.push(line),
+                Some(AgentLogEvent::Ended { error, .. }) => {
+                    if let Some(error) = error {
+                        bail!("{error}");
+                    }
+                    return Ok(collected);
+                }
+                None => bail!("the agent connection ended while reading the service log"),
+            }
+        }
+    }
+
+    async fn open_log_mode(
+        &self,
+        service: &AgentService,
+        lines: u32,
+        follow: bool,
+    ) -> Result<(u64, UnboundedReceiver<AgentLogEvent>)> {
         let view: AgentLogsView = self
             .handle
             .request(
@@ -440,6 +585,7 @@ impl Agent {
                 &AgentLogsFollow {
                     service: service.clone(),
                     lines,
+                    follow,
                 },
             )
             .await
@@ -532,6 +678,23 @@ pub(super) fn deliver_log(
                         error: ended.error,
                     });
                 }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Delivers one service-line notification to the stream that asked for it.
+pub(super) fn deliver_service_line(lines: &ServiceLines, method: &str, params: &serde_json::Value) {
+    match method {
+        SERVICE_LINE => {
+            if let Ok(line) = serde_json::from_value::<AgentServiceLine>(params.clone()) {
+                lines.deliver_line(line.view, line.stream, line.line);
+            }
+        }
+        SERVICE_ENDED => {
+            if let Ok(ended) = serde_json::from_value::<AgentServiceEnded>(params.clone()) {
+                lines.deliver_ended(ended.view);
             }
         }
         _ => {}

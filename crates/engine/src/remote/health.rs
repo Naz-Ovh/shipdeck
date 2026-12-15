@@ -88,7 +88,7 @@ echo \"restarts=$(systemctl show -p NRestarts --value {svc} 2>/dev/null)\"
                 ),
                 None,
             ),
-            Some(Manager::Pm2(_)) => (http, Some(self.pm2_state().await?)),
+            Some(Manager::Pm2(_)) => (http, Some((self.status().await?.active, None))),
         };
         let out = self.session.exec(&script).await?;
         let values = pairs(&out.stdout);
