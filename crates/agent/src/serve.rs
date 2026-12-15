@@ -20,6 +20,7 @@ where
     let mut state = State {
         locks: crate::locks::ProjectLocks::default(),
         logs: crate::logs::Logs::default(),
+        commands: crate::run_command::RunCommands::default(),
         login_env: crate::login_env::LoginEnv::default(),
     };
     let mut pending = VecDeque::new();
@@ -69,10 +70,11 @@ where
     Ok(())
 }
 
-struct State {
-    locks: crate::locks::ProjectLocks,
-    logs: crate::logs::Logs,
-    login_env: crate::login_env::LoginEnv,
+pub(crate) struct State {
+    pub(crate) locks: crate::locks::ProjectLocks,
+    pub(crate) logs: crate::logs::Logs,
+    pub(crate) commands: crate::run_command::RunCommands,
+    pub(crate) login_env: crate::login_env::LoginEnv,
 }
 
 /// Cancels a running request if the control input closes.
@@ -85,15 +87,7 @@ async fn dispatch(
     params: serde_json::Value,
 ) -> Result<bool> {
     let handle = connection.handle();
-    let work = crate::dispatch::request(
-        &handle,
-        &mut state.locks,
-        &state.logs,
-        &state.login_env,
-        id,
-        method,
-        params,
-    );
+    let work = crate::dispatch::request(&handle, state, id, method, params);
     tokio::pin!(work);
     loop {
         tokio::select! {

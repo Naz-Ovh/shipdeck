@@ -14,7 +14,7 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::oneshot;
 
 /// The longest log line kept.
-const MAX_LINE: usize = 8 * 1024;
+pub(crate) const MAX_LINE: usize = 8 * 1024;
 
 /// The followed logs of one agent connection.
 #[derive(Clone, Default)]
@@ -196,13 +196,13 @@ fn send_line(connection: &Handle, view: u64, line: String) -> bool {
 /// Splits a stream into lines while keeping at most [`MAX_LINE`] bytes of
 /// the line being read, so one huge service line cannot grow memory.
 #[derive(Default)]
-struct LineBuffer {
+pub(crate) struct LineBuffer {
     bytes: Vec<u8>,
     dropping: bool,
 }
 
 impl LineBuffer {
-    fn push(&mut self, byte: u8) -> Option<String> {
+    pub(crate) fn push(&mut self, byte: u8) -> Option<String> {
         if byte == b'\n' {
             let line = String::from_utf8_lossy(&self.bytes).into_owned();
             self.bytes.clear();
@@ -220,7 +220,7 @@ impl LineBuffer {
         None
     }
 
-    fn finish(&mut self) -> Option<String> {
+    pub(crate) fn finish(&mut self) -> Option<String> {
         if self.bytes.is_empty() {
             return None;
         }

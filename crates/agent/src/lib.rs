@@ -18,6 +18,7 @@ mod paths;
 mod place;
 mod project;
 mod releases;
+mod run_command;
 mod serve;
 mod service;
 mod state;

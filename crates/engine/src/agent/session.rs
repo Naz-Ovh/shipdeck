@@ -39,6 +39,7 @@ pub struct Agent {
     pub(super) prefix: String,
     pub(super) operator: String,
     pub(super) logs: LogViews,
+    pub(super) commands: super::ops::CommandRuns,
     /// Set when the reader task sees the agent's stream end.
     done: Arc<Notify>,
     /// The token of the project lock this engine holds through the agent.
@@ -75,6 +76,8 @@ impl Agent {
         let handle = connection.handle();
         let logs: LogViews = Arc::new(Mutex::new(HashMap::new()));
         let watched = Arc::clone(&logs);
+        let commands = super::ops::CommandRuns::default();
+        let watched_commands = commands.clone();
         let done = Arc::new(Notify::new());
         let ended = Arc::clone(&done);
         let task = tokio::spawn(async move {
@@ -86,9 +89,15 @@ impl Agent {
                     params,
                 } = incoming
                 {
-                    super::ops::deliver_log(&watched, &method, params);
+                    super::ops::deliver_log(&watched, &method, &params);
+                    super::ops::deliver_command(&watched_commands, &method, &params);
                 }
             }
+            watched
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+            watched_commands.close();
             ended.notify_one();
         });
 
@@ -102,6 +111,7 @@ impl Agent {
             prefix: prefix.clone(),
             operator: session.user.clone(),
             logs,
+            commands,
             done,
             lock_token: Mutex::new(None),
         };
@@ -362,6 +372,11 @@ impl Agent {
 
 impl Drop for Agent {
     fn drop(&mut self) {
+        self.commands.close();
+        self.logs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         self.task.abort();
     }
 }

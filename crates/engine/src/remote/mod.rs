@@ -29,11 +29,14 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 
+use crate::agent::AgentCommandEvent;
 use crate::config::{Deployment, Manager, ManagerKind, release_path};
 use crate::deploy::report::{LogKind, Reporter};
 use crate::release::is_safe_id;
 use crate::ssh::{Output, Session, Stream, sh_quote};
-use shipdeck_protocol::message::agent::{AgentManager, AgentService};
+use shipdeck_protocol::message::agent::{
+    AgentCommandStream, AgentManager, AgentRunCommand, AgentService,
+};
 
 /// One deployment folder, and optionally one app's process inside it.
 pub struct Server {
@@ -485,37 +488,57 @@ echo {done}
         report: &Reporter,
     ) -> Result<()> {
         let (dir, shown, env_file) = self.place(place, env)?;
-        let mut script = env_prelude(&dir, env, env_file);
-        script.push_str(&crate::remote::lease::prelude(
-            &self.dir,
-            &crate::remote::lease::new_token(),
-        ));
-        // The command is shell by design: it comes from the deploy file,
-        // written by whoever deploys, and runs as the deploy user.
-        script.push_str(command);
-        script.push('\n');
+        let Some(agent) = self.session.agent() else {
+            bail!("the shipdeck agent is not connected");
+        };
         report.log(
             LogKind::Command,
             format!("{} › {}  ({shown})", self.session.label, command.trim()),
         );
-        let out = self
-            .session
-            .exec_with(&script, |stream, line| {
-                let kind = match stream {
-                    Stream::Out => LogKind::Out,
-                    Stream::Err => LogKind::Err,
-                };
-                report.log(kind, line);
-            })
-            .await?;
-        if !out.success() {
-            bail!(
-                "`{}` exited with code {} on the server",
-                command.trim(),
-                out.code
-            );
+        let request = AgentRunCommand {
+            root: self.dir.clone(),
+            dir,
+            user: self.session.user.clone(),
+            command: command.to_string(),
+            process_env: env.service.clone(),
+            env_file,
+            vars: env.vars.iter().cloned().collect(),
+        };
+        let (_run, mut events) = agent.open_command(&request).await?;
+        while let Some(event) = events.recv().await {
+            match event {
+                AgentCommandEvent::Line { stream, line } => {
+                    let kind = match stream {
+                        AgentCommandStream::Stdout => LogKind::Out,
+                        AgentCommandStream::Stderr => LogKind::Err,
+                    };
+                    report.log(kind, line);
+                }
+                AgentCommandEvent::Ended { code, error } => {
+                    if let Some(error) = error {
+                        bail!("{error}");
+                    }
+                    let Some(code) = code else {
+                        bail!(
+                            "`{}` ended without an exit code on the server",
+                            command.trim()
+                        );
+                    };
+                    if code != 0 {
+                        bail!(
+                            "`{}` exited with code {} on the server",
+                            command.trim(),
+                            code
+                        );
+                    }
+                    return Ok(());
+                }
+            }
         }
-        Ok(())
+        bail!(
+            "the agent connection ended while running `{}`",
+            command.trim()
+        )
     }
 
     /// The folder, its label, and the environment file for a place.

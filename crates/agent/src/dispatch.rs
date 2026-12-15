@@ -7,25 +7,28 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use shipdeck_protocol::connection::Handle;
 use shipdeck_protocol::message::agent::{
-    AgentHello, AgentHelloResult, AgentPing, AgentShutdown, BACKUP_CREATE, BACKUP_RESTORE,
-    CLEANUP_WORK, DISCARD_RELEASE, EVENT_APPEND, EVENTS_AFTER, EVENTS_RECENT, HASH_CURRENT, HELLO,
-    HashCurrent, INSPECT_WORK, LINK_SHARED, LOCK_PROJECT, LOGS_FOLLOW, LOGS_STOP, PING,
-    PREPARE_PROJECT, PROTOCOL, ProjectLock, RELEASE_CONTENTS, RELEASE_DROP, RELEASE_FILES,
-    RELEASE_READ_FILE, RELEASES_LIST, SERVER_FACTS, SERVICE_CONTROL, SERVICE_STATUS, SHUTDOWN,
-    SWITCH_RELEASE, UNLOCK_PROJECT, UNPACK_RELEASE, UPLOAD_PREPARE,
+    AgentCommandLease, AgentHello, AgentHelloResult, AgentPing, AgentRunCommand, AgentShutdown,
+    BACKUP_CREATE, BACKUP_RESTORE, CLEANUP_WORK, COMMAND_LEASE, DISCARD_RELEASE, EVENT_APPEND,
+    EVENTS_AFTER, EVENTS_RECENT, HASH_CURRENT, HELLO, HashCurrent, INSPECT_WORK, LINK_SHARED,
+    LOCK_PROJECT, LOGS_FOLLOW, LOGS_STOP, PING, PREPARE_PROJECT, PROTOCOL, ProjectLock,
+    RELEASE_CONTENTS, RELEASE_DROP, RELEASE_FILES, RELEASE_READ_FILE, RELEASES_LIST, RUN_COMMAND,
+    SERVER_FACTS, SERVICE_CONTROL, SERVICE_STATUS, SHUTDOWN, SWITCH_RELEASE, UNLOCK_PROJECT,
+    UNPACK_RELEASE, UPLOAD_PREPARE,
 };
 use shipdeck_protocol::wire::{ErrorObject, Id, code};
 
 /// Answers one request; returns true when the connection should close.
 pub(crate) async fn request(
     connection: &Handle,
-    locks: &mut crate::locks::ProjectLocks,
-    logs: &crate::logs::Logs,
-    login_env: &crate::login_env::LoginEnv,
+    state: &mut crate::serve::State,
     id: Id,
     method: &str,
     params: Value,
 ) -> Result<bool> {
+    let locks = &mut state.locks;
+    let logs = &state.logs;
+    let commands = &state.commands;
+    let login_env = &state.login_env;
     if !mutation_allowed(connection, locks, &id, method, &params)? {
         return Ok(false);
     }
@@ -96,6 +99,28 @@ pub(crate) async fn request(
                     logs.stop(asked);
                     Ok(shipdeck_protocol::message::agent::AgentOk {})
                 },
+            )
+            .await?;
+        }
+        RUN_COMMAND => match serde_json::from_value::<AgentRunCommand>(params) {
+            Ok(asked) => match commands.start(connection, login_env, &asked) {
+                Ok(result) => connection.answer(id, &result)?,
+                Err(err) => connection.answer_error(
+                    id,
+                    ErrorObject::new(code::INTERNAL_ERROR, format!("{err:#}")),
+                )?,
+            },
+            Err(err) => {
+                connection
+                    .answer_error(id, ErrorObject::new(code::INVALID_PARAMS, err.to_string()))?;
+            }
+        },
+        COMMAND_LEASE => {
+            operation(
+                connection,
+                id,
+                params,
+                |asked: AgentCommandLease| async move { crate::run_command::lease(&asked.root) },
             )
             .await?;
         }

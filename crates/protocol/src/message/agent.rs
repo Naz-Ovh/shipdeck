@@ -53,6 +53,12 @@ pub const LOGS_FOLLOW: &str = "agent/logs_follow";
 pub const LOGS_STOP: &str = "agent/logs_stop";
 pub const LOGS_LINE: &str = "agent/logs_line";
 pub const LOGS_ENDED: &str = "agent/logs_ended";
+/// Run one deploy-file command and stream its output.
+pub const RUN_COMMAND: &str = "agent/run_command";
+pub const COMMAND_LINE: &str = "agent/command_line";
+pub const COMMAND_ENDED: &str = "agent/command_ended";
+/// Whether a deploy-file command still holds the project lease.
+pub const COMMAND_LEASE: &str = "agent/command_lease";
 /// Remove unfinished files after the owner approves, or a failed release.
 pub const CLEANUP_WORK: &str = "agent/cleanup_work";
 pub const DISCARD_RELEASE: &str = "agent/discard_release";
@@ -225,6 +231,70 @@ pub struct AgentLogsEnded {
     pub view: u64,
     pub code: Option<u32>,
     pub error: Option<String>,
+}
+
+/// `agent/run_command`: one shell command as the execution user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentRunCommand {
+    /// The deployment folder, which holds the lease file.
+    pub root: String,
+    /// The folder the command runs in, inside `root`.
+    pub dir: String,
+    /// The account the command runs as.
+    pub user: String,
+    /// The shell text from the deploy file.
+    pub command: String,
+    /// The process environment, applied first.
+    #[serde(default)]
+    pub process_env: BTreeMap<String, String>,
+    /// An environment file inside `root`, read without shell expansion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_file: Option<String>,
+    /// The `SHIPDECK_*` variables, applied last.
+    #[serde(default)]
+    pub vars: BTreeMap<String, String>,
+}
+
+/// The agent's id for one running command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentRunView {
+    pub run: u64,
+}
+
+/// Which output stream a command line came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentCommandStream {
+    Stdout,
+    Stderr,
+}
+
+/// One line of a running command's output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentCommandLine {
+    pub run: u64,
+    pub stream: AgentCommandStream,
+    pub line: String,
+}
+
+/// A running command ended, with its exit code or why it failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentCommandEnded {
+    pub run: u64,
+    pub code: Option<u32>,
+    pub error: Option<String>,
+}
+
+/// `agent/command_lease`: one deployment folder's running-command lease.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentCommandLease {
+    pub root: String,
+}
+
+/// Whether a deploy-file command is still running for the folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentCommandLeaseStatus {
+    pub active: bool,
 }
 
 /// Remove exactly these unfinished files, which the owner approved.

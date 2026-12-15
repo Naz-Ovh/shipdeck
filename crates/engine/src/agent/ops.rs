@@ -1,19 +1,25 @@
 //! Typed agent operations the engine uses beside the older SSH scripts.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
 use anyhow::{Context, Result};
 
 use shipdeck_protocol::message::agent::{
     AgentBackupCreate, AgentBackupCreated, AgentBackupRestore, AgentCleaned, AgentCleanupWork,
-    AgentDiscard, AgentDropRequest, AgentEventAppend, AgentEventSaved, AgentEvents,
-    AgentEventsAfter, AgentEventsRecent, AgentLinkShared, AgentLogsFollow, AgentLogsStop,
-    AgentLogsView, AgentOk, AgentReleaseContents, AgentReleaseContentsRequest, AgentReleaseFile,
-    AgentReleaseFilesRequest, AgentReleaseRead, AgentReleaseReadRequest, AgentReleases,
-    AgentReleasesRequest, AgentService, AgentServiceAction, AgentServiceControl, AgentStatus,
-    BACKUP_CREATE, BACKUP_RESTORE, CLEANUP_WORK, DISCARD_RELEASE, EVENT_APPEND, EVENTS_AFTER,
-    EVENTS_RECENT, LINK_SHARED, LOGS_FOLLOW, LOGS_STOP, RELEASE_CONTENTS, RELEASE_DROP,
-    RELEASE_FILES, RELEASE_READ_FILE, RELEASES_LIST, SERVICE_CONTROL, SERVICE_STATUS,
+    AgentCommandEnded, AgentCommandLease, AgentCommandLeaseStatus, AgentCommandLine,
+    AgentCommandStream, AgentDiscard, AgentDropRequest, AgentEventAppend, AgentEventSaved,
+    AgentEvents, AgentEventsAfter, AgentEventsRecent, AgentLinkShared, AgentLogsFollow,
+    AgentLogsStop, AgentLogsView, AgentOk, AgentReleaseContents, AgentReleaseContentsRequest,
+    AgentReleaseFile, AgentReleaseFilesRequest, AgentReleaseRead, AgentReleaseReadRequest,
+    AgentReleases, AgentReleasesRequest, AgentRunCommand, AgentRunView, AgentService,
+    AgentServiceAction, AgentServiceControl, AgentStatus, BACKUP_CREATE, BACKUP_RESTORE,
+    CLEANUP_WORK, COMMAND_ENDED, COMMAND_LEASE, COMMAND_LINE, DISCARD_RELEASE, EVENT_APPEND,
+    EVENTS_AFTER, EVENTS_RECENT, LINK_SHARED, LOGS_FOLLOW, LOGS_STOP, RELEASE_CONTENTS,
+    RELEASE_DROP, RELEASE_FILES, RELEASE_READ_FILE, RELEASES_LIST, RUN_COMMAND, SERVICE_CONTROL,
+    SERVICE_STATUS,
 };
-use tokio::sync::mpsc::{self, UnboundedReceiver};
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use super::Agent;
 
@@ -25,6 +31,86 @@ pub enum AgentLogEvent {
         code: Option<u32>,
         error: Option<String>,
     },
+}
+
+/// Something the agent reports about one running command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentCommandEvent {
+    Line {
+        stream: AgentCommandStream,
+        line: String,
+    },
+    Ended {
+        code: Option<u32>,
+        error: Option<String>,
+    },
+}
+
+/// The receivers and early notifications of one agent's running commands.
+#[derive(Clone, Default)]
+pub(super) struct CommandRuns {
+    inner: Arc<Mutex<CommandRunsInner>>,
+}
+
+#[derive(Default)]
+struct CommandRunsInner {
+    closed: bool,
+    senders: HashMap<u64, UnboundedSender<AgentCommandEvent>>,
+    pending: HashMap<u64, Vec<AgentCommandEvent>>,
+}
+
+impl CommandRuns {
+    fn lock(&self) -> MutexGuard<'_, CommandRunsInner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Delivers an event to its receiver, or keeps it until one waits.
+    fn deliver(&self, run: u64, event: AgentCommandEvent) {
+        let mut inner = self.lock();
+        if inner.closed {
+            return;
+        }
+        if let Some(sender) = inner.senders.get(&run) {
+            let ended = matches!(event, AgentCommandEvent::Ended { .. });
+            let sent = sender.send(event).is_ok();
+            if !sent || ended {
+                inner.senders.remove(&run);
+            }
+        } else {
+            inner.pending.entry(run).or_default().push(event);
+        }
+    }
+
+    /// Registers a receiver and sends anything that arrived before it waited.
+    pub(super) fn subscribe(&self, run: u64, sender: UnboundedSender<AgentCommandEvent>) {
+        let mut inner = self.lock();
+        if inner.closed {
+            return;
+        }
+        let mut ended = false;
+        if let Some(pending) = inner.pending.remove(&run) {
+            for event in pending {
+                if matches!(event, AgentCommandEvent::Ended { .. }) {
+                    ended = true;
+                }
+                if sender.send(event).is_err() {
+                    ended = true;
+                    break;
+                }
+            }
+        }
+        if !ended {
+            inner.senders.insert(run, sender);
+        }
+    }
+
+    /// Ends every open command receiver and refuses new subscriptions.
+    pub(super) fn close(&self) {
+        let mut inner = self.lock();
+        inner.closed = true;
+        inner.senders.clear();
+        inner.pending.clear();
+    }
 }
 
 impl Agent {
@@ -373,18 +459,55 @@ impl Agent {
             .request::<_, AgentOk>(LOGS_STOP, &AgentLogsStop { view })
             .await;
     }
+
+    /// Checks whether a deploy-file command still holds this project's lease.
+    ///
+    /// # Errors
+    /// Returns an error when the agent cannot read the lease file.
+    pub async fn command_lease(&self, root: &str) -> Result<bool> {
+        let answer: AgentCommandLeaseStatus = self
+            .handle
+            .request(
+                COMMAND_LEASE,
+                &AgentCommandLease {
+                    root: root.to_string(),
+                },
+            )
+            .await
+            .context("checking for a running server command")?;
+        Ok(answer.active)
+    }
+
+    /// Starts one deploy-file command through the agent.
+    ///
+    /// # Errors
+    /// Returns an error when the agent refuses or cannot start the command.
+    pub async fn open_command(
+        &self,
+        command: &AgentRunCommand,
+    ) -> Result<(u64, UnboundedReceiver<AgentCommandEvent>)> {
+        let run: AgentRunView = self
+            .handle
+            .request(RUN_COMMAND, command)
+            .await
+            .context("starting the server command")?;
+        let (sender, receiver) = mpsc::unbounded_channel();
+        self.commands.subscribe(run.run, sender);
+        Ok((run.run, receiver))
+    }
 }
 
 /// Delivers one log notification to the receiver that follows it.
 pub(super) fn deliver_log(
     logs: &super::session::LogViews,
     method: &str,
-    params: serde_json::Value,
+    params: &serde_json::Value,
 ) {
     match method {
         shipdeck_protocol::message::agent::LOGS_LINE => {
-            if let Ok(line) =
-                serde_json::from_value::<shipdeck_protocol::message::agent::AgentLogLine>(params)
+            if let Ok(line) = serde_json::from_value::<
+                shipdeck_protocol::message::agent::AgentLogLine,
+            >(params.clone())
             {
                 let logs = logs
                     .lock()
@@ -395,8 +518,9 @@ pub(super) fn deliver_log(
             }
         }
         shipdeck_protocol::message::agent::LOGS_ENDED => {
-            if let Ok(ended) =
-                serde_json::from_value::<shipdeck_protocol::message::agent::AgentLogsEnded>(params)
+            if let Ok(ended) = serde_json::from_value::<
+                shipdeck_protocol::message::agent::AgentLogsEnded,
+            >(params.clone())
             {
                 let sender = logs
                     .lock()
@@ -408,6 +532,35 @@ pub(super) fn deliver_log(
                         error: ended.error,
                     });
                 }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Delivers one command notification to the receiver that follows it.
+pub(super) fn deliver_command(runs: &CommandRuns, method: &str, params: &serde_json::Value) {
+    match method {
+        COMMAND_LINE => {
+            if let Ok(line) = serde_json::from_value::<AgentCommandLine>(params.clone()) {
+                runs.deliver(
+                    line.run,
+                    AgentCommandEvent::Line {
+                        stream: line.stream,
+                        line: line.line,
+                    },
+                );
+            }
+        }
+        COMMAND_ENDED => {
+            if let Ok(ended) = serde_json::from_value::<AgentCommandEnded>(params.clone()) {
+                runs.deliver(
+                    ended.run,
+                    AgentCommandEvent::Ended {
+                        code: ended.code,
+                        error: ended.error,
+                    },
+                );
             }
         }
         _ => {}

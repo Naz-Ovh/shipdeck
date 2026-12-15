@@ -103,6 +103,93 @@
       "title": "AgentCleanupWork",
       "type": "object"
     },
+    "AgentCommandEnded": {
+      "description": "A running command ended, with its exit code or why it failed.",
+      "properties": {
+        "code": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "run": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "title": "AgentCommandEnded",
+      "type": "object"
+    },
+    "AgentCommandLease": {
+      "description": "`agent/command_lease`: one deployment folder's running-command lease.",
+      "properties": {
+        "root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ],
+      "title": "AgentCommandLease",
+      "type": "object"
+    },
+    "AgentCommandLeaseStatus": {
+      "description": "Whether a deploy-file command is still running for the folder.",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "active"
+      ],
+      "title": "AgentCommandLeaseStatus",
+      "type": "object"
+    },
+    "AgentCommandLine": {
+      "description": "One line of a running command's output.",
+      "properties": {
+        "line": {
+          "type": "string"
+        },
+        "run": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stream": {
+          "$ref": "#/definitions/AgentCommandStream"
+        }
+      },
+      "required": [
+        "run",
+        "stream",
+        "line"
+      ],
+      "title": "AgentCommandLine",
+      "type": "object"
+    },
+    "AgentCommandStream": {
+      "description": "Which output stream a command line came from.",
+      "enum": [
+        "stdout",
+        "stderr"
+      ],
+      "title": "AgentCommandStream",
+      "type": "string"
+    },
     "AgentDiscard": {
       "description": "Remove a failed release and the files sent to make it.",
       "properties": {
@@ -753,6 +840,73 @@
         "root"
       ],
       "title": "AgentReleasesRequest",
+      "type": "object"
+    },
+    "AgentRunCommand": {
+      "description": "`agent/run_command`: one shell command as the execution user.",
+      "properties": {
+        "command": {
+          "description": "The shell text from the deploy file.",
+          "type": "string"
+        },
+        "dir": {
+          "description": "The folder the command runs in, inside `root`.",
+          "type": "string"
+        },
+        "env_file": {
+          "description": "An environment file inside `root`, read without shell expansion.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "process_env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "The process environment, applied first.",
+          "type": "object"
+        },
+        "root": {
+          "description": "The deployment folder, which holds the lease file.",
+          "type": "string"
+        },
+        "user": {
+          "description": "The account the command runs as.",
+          "type": "string"
+        },
+        "vars": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "The `SHIPDECK_*` variables, applied last.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "root",
+        "dir",
+        "user",
+        "command"
+      ],
+      "title": "AgentRunCommand",
+      "type": "object"
+    },
+    "AgentRunView": {
+      "description": "The agent's id for one running command.",
+      "properties": {
+        "run": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "title": "AgentRunView",
       "type": "object"
     },
     "AgentService": {
