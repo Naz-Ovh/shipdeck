@@ -127,10 +127,9 @@ done
 }
 
 /// Checks every directory above the executable before running it.
-fn probe_script(path: &str) -> String {
+fn safe_path_script(path: &str) -> String {
     format!(
-        r#"set -eu
-path={path}
+        r#"path={path}
 [ -f "$path" ] || exit 3
 [ ! -L "$path" ] || exit 4
 [ "$(stat -c %U -- "$path")" = root ] || exit 5
@@ -146,11 +145,104 @@ while [ "$dir" != / ]; do
   [ $((0$mode & 022)) -eq 0 ] || exit 11
   dir=$(dirname -- "$dir")
 done
-out=$("$path" --version 2>/dev/null) || exit 12
-printf '%s' "$out"
 "#,
         path = sh_quote(path),
     )
+}
+
+/// Checks every directory above the executable before running it.
+fn probe_script(path: &str) -> String {
+    format!(
+        r#"set -eu
+{checks}out=$("$path" --version 2>/dev/null) || exit 12
+printf '%s' "$out"
+"#,
+        checks = safe_path_script(path),
+    )
+}
+
+/// Reads an installed agent's protocol, using its flag or a hello refusal.
+///
+/// # Errors
+///
+/// Fails when the probe channel cannot run. A failed or unreadable probe is
+/// reported as `None`.
+pub(super) async fn protocol_of(
+    session: &Session,
+    prefix: &str,
+    path: &str,
+) -> Result<Option<u32>> {
+    let request = hello_probe_request()?;
+    let script = protocol_script(path, &request);
+    let output = session
+        .exec_raw(&privileged(prefix, &script))
+        .await
+        .with_context(|| format!("checking the agent protocol at {path}"))?;
+    if !output.success() {
+        return Ok(None);
+    }
+    Ok(parse_protocol_probe(&output.stdout))
+}
+
+/// The hello request the protocol probe sends to an older agent.
+fn hello_probe_request() -> Result<String> {
+    let request = shipdeck_protocol::wire::Request::new(
+        shipdeck_protocol::wire::Id::Number(1),
+        shipdeck_protocol::message::agent::HELLO,
+        serde_json::json!({
+            "protocol": shipdeck_protocol::message::agent::PROTOCOL,
+            "version": env!("CARGO_PKG_VERSION"),
+            "shell_env": false,
+        }),
+    );
+    serde_json::to_string(&request).context("building the agent protocol probe")
+}
+
+/// Asks for the protocol flag, or sends one hello to an agent without it.
+fn protocol_script(path: &str, request: &str) -> String {
+    format!(
+        r#"set -eu
+{checks}flag=$("$path" --protocol </dev/null 2>/dev/null || true)
+case "$flag" in
+  ''|*[!0-9]*) ;;
+  *) printf '%s' "$flag"; exit 0 ;;
+esac
+printf '%s\n' {request} | "$path" 2>/dev/null | head -n 1
+"#,
+        checks = safe_path_script(path),
+        request = sh_quote(request),
+    )
+}
+
+/// Reads the protocol from a flag answer or a hello response.
+fn parse_protocol_probe(text: &str) -> Option<u32> {
+    let text = text.trim();
+    if let Ok(protocol) = text.parse::<u32>() {
+        return Some(protocol);
+    }
+    let response: serde_json::Value = match serde_json::from_str(text) {
+        Ok(value) => value,
+        Err(_) => return None,
+    };
+    if let Some(protocol) = response
+        .get("result")
+        .and_then(|result| result.get("protocol"))
+        .and_then(serde_json::Value::as_u64)
+    {
+        return u32::try_from(protocol).ok();
+    }
+    let message = response.get("error")?.get("message")?.as_str()?;
+    protocol_from_message(message)
+}
+
+/// Reads the agent's protocol from a hello protocol refusal message.
+pub(super) fn protocol_from_message(message: &str) -> Option<u32> {
+    let (_, rest) = message.split_once("speaks protocol ")?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 /// The command that starts `path` as root for `operator`. The agent writes its

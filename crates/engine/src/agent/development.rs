@@ -9,6 +9,7 @@ use object::{Architecture, BinaryFormat, Object};
 use sha2::{Digest, Sha256};
 
 use super::install;
+use super::version::Installed;
 use crate::ssh::{Session, sh_quote};
 
 /// Selects a local Linux agent binary for development, never a release fallback.
@@ -20,10 +21,9 @@ pub(super) async fn install(
     prefix: &str,
     local: &OsStr,
     target: &str,
-    label: &str,
     status: &(dyn Fn(&str) + Sync),
     bytes: &(dyn Fn(u64, u64) + Sync),
-) -> Result<String> {
+) -> Result<Installed> {
     if local.is_empty() {
         bail!("{BINARY_ENV} must name a local Linux agent binary");
     }
@@ -47,7 +47,7 @@ pub(super) async fn install(
         return Err(err);
     }
     status("installing the uploaded agent");
-    let result = install::install_uploaded(session, prefix, &partial, &digest, label).await;
+    let result = install::install_uploaded(session, prefix, &partial, &digest).await;
     remove_folder(session, &folder).await;
     result
 }

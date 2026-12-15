@@ -1,5 +1,5 @@
-//! The agent's entry: `--version`, or the JSON-RPC loop on stdin and stdout.
-//! Errors go to stderr and to /var/lib/shipdeck/agent.log.
+//! The agent's entry: `--version`, `--protocol`, or the JSON-RPC loop on
+//! stdin and stdout. Errors go to stderr and to /var/lib/shipdeck/agent.log.
 
 use std::process::ExitCode;
 use tokio::io::AsyncWriteExt;
@@ -35,6 +35,10 @@ async fn main() -> ExitCode {
         .any(|arg| arg == "--version" || arg == "-V")
     {
         println!("shipdeck-agent {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    if std::env::args().skip(1).any(|arg| arg == "--protocol") {
+        println!("{}", shipdeck_protocol::message::agent::PROTOCOL);
         return ExitCode::SUCCESS;
     }
     match shipdeck_agent::serve(tokio::io::stdin(), tokio::io::stdout()).await {

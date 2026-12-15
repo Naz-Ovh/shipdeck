@@ -1,4 +1,7 @@
-use super::{access_message, binary_path, launch_command, list_script, probe_script, version_dir};
+use super::{
+    access_message, binary_path, launch_command, list_script, parse_protocol_probe, probe_script,
+    protocol_from_message, protocol_script, version_dir,
+};
 
 #[test]
 fn versioned_paths_are_fixed_under_var_lib() {
@@ -22,6 +25,48 @@ fn the_probe_checks_ownership_before_running_the_binary() {
     assert!(script.contains("[ ! -L \"$path\" ]"));
     assert!(script.contains("022"));
     assert!(script.contains("while [ \"$dir\" != / ]"));
+}
+
+#[test]
+fn the_protocol_probe_checks_ownership_before_running() {
+    let script = protocol_script(
+        "/var/lib/shipdeck/agent/v0.10.0/agent",
+        r#"{"jsonrpc":"2.0","id":1,"method":"agent/hello"}"#,
+    );
+    let owner = script.find("stat -c %U").expect("owner check");
+    let run = script.find("--protocol").expect("protocol probe");
+    assert!(owner < run);
+    assert!(!script.contains("--version"));
+    assert!(script.contains("agent/hello"));
+    let output = std::process::Command::new("sh")
+        .arg("-n")
+        .arg("-c")
+        .arg(&script)
+        .output()
+        .expect("sh runs");
+    assert!(
+        output.status.success(),
+        "{}\n{script}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn the_protocol_probe_reads_a_flag_or_a_hello_refusal() {
+    assert_eq!(parse_protocol_probe("4\n"), Some(4));
+    assert_eq!(
+        parse_protocol_probe(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocol":4,"version":"0.11.0"}}"#
+        ),
+        Some(4)
+    );
+    assert_eq!(
+        parse_protocol_probe(
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32008,"message":"this agent speaks protocol 3, and the engine speaks 4"}}"#
+        ),
+        Some(3)
+    );
+    assert_eq!(protocol_from_message("nothing here"), None);
 }
 
 #[test]

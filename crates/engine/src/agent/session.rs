@@ -5,18 +5,22 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use shipdeck_protocol::connection::{Connection, Handle};
+use shipdeck_protocol::connection::{Connection, Error as ConnectionError, Handle};
 use shipdeck_protocol::message::agent::{
     AgentHello, AgentHelloResult, AgentOk, AgentShutdown, HASH_CURRENT, HELLO, HashCurrent,
     HashCurrentResult, INSPECT_WORK, InspectWork, PREPARE_PROJECT, PROTOCOL, SERVER_FACTS,
     SHUTDOWN, SWITCH_RELEASE, ServerFacts, ServerFactsRequest, SwitchRelease, UNPACK_RELEASE,
     UnpackRelease, UnpackResult, WorkInspection,
 };
+use shipdeck_protocol::wire::code;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::AbortHandle;
 
-use super::version::{Action, Installed, Version, choose};
+use super::version::{
+    Action, Attempt, Choice, Connected, Installed, Selection, Version, connect_with_one_reinstall,
+    refusal_message, release_failure_message, selection_choice,
+};
 use super::{binary, development, install, layout};
 use crate::ssh::Session;
 
@@ -66,144 +70,35 @@ impl Agent {
         status("checking the installed agent");
         let prefix = layout::sudo_prefix(session).await?;
         let found = layout::installed(session, &prefix).await?;
-        let selected = Self::select(session, &prefix, &cli, label, &found, status, bytes).await?;
-        let command = layout::launch_command(&prefix, &selected.path, &session.user);
-        let shell_env = session.shell_env;
-        let path = selected.path;
-        status("starting the agent");
-        let stream = session.open_stream(&command).await?;
-        let (read, write) = tokio::io::split(stream);
-        let connection = Connection::start(read, write);
-        let handle = connection.handle();
-        let logs: LogViews = Arc::new(Mutex::new(HashMap::new()));
-        let watched = Arc::clone(&logs);
-        let commands = super::ops::CommandRuns::default();
-        let watched_commands = commands.clone();
-        let services = super::ops::ServiceLines::default();
-        let watched_services = services.clone();
-        let done = Arc::new(Notify::new());
-        let ended = Arc::clone(&done);
-        let task = tokio::spawn(async move {
-            let mut connection = connection;
-            while let Some(incoming) = connection.recv().await {
-                if let shipdeck_protocol::connection::Incoming::Other {
-                    id: None,
-                    method,
-                    params,
-                } = incoming
-                {
-                    super::ops::deliver_log(&watched, &method, &params);
-                    super::ops::deliver_command(&watched_commands, &method, &params);
-                    super::ops::deliver_service_line(&watched_services, &method, &params);
-                }
-            }
-            watched
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clear();
-            watched_commands.close();
-            watched_services.close();
-            ended.notify_one();
-        });
-
-        let mut agent = Self {
-            handle,
-            task: task.abort_handle(),
-            version: String::new(),
-            os: String::new(),
-            arch: String::new(),
-            path: path.clone(),
-            prefix: prefix.clone(),
-            operator: session.user.clone(),
-            logs,
-            commands,
-            services,
-            done,
-            lock_token: Mutex::new(None),
+        let startup = Startup {
+            session,
+            prefix: &prefix,
+            cli: &cli,
+            label,
+            found: &found,
+            shell_env: session.shell_env,
+            status,
+            bytes,
         };
-        status("waiting for the agent to answer");
-        let answer = tokio::time::timeout(HELLO_TIMEOUT, agent.hello(shell_env))
-            .await
-            .with_context(|| format!("the agent at {path} did not answer"))??;
-        if answer.protocol != PROTOCOL {
-            bail!(
-                "the agent at {path} speaks protocol {}, and shipdeck speaks {PROTOCOL}",
-                answer.protocol
-            );
-        }
-        let actual = Version::parse(&answer.version)?;
-        if actual.major != cli.major {
-            bail!(
-                "the agent at {path} says it is v{}, but this shipdeck requires agent major {}",
-                answer.version,
-                cli.major
-            );
-        }
-        if answer.version != selected.label {
-            bail!(
-                "the agent at {path} is labeled v{}, but it reports v{}",
-                selected.label,
-                answer.version
-            );
-        }
-        agent.version = answer.version;
-        agent.os = answer.os;
-        agent.arch = answer.arch;
+        let initial = startup.select().await?;
+        let connected = connect_with_one_reinstall(
+            initial.clone(),
+            initial.reused,
+            |selected| async move { startup.attempt(selected).await },
+            |agent_protocol| async move { startup.reinstall(agent_protocol).await },
+        )
+        .await?;
+        let agent = match connected {
+            Connected::Ready(agent) => agent,
+            Connected::Refused { state, protocol } => {
+                bail!("{}", refusal_message(&state.installed.path, protocol))
+            }
+        };
         status("agent ready");
         Ok(agent)
     }
 
-    /// Chooses the agent to run, installing one when needed.
-    async fn select(
-        session: &Session,
-        prefix: &str,
-        cli: &Version,
-        label: &str,
-        found: &[Installed],
-        status: &(dyn Fn(&str) + Sync),
-        bytes: &(dyn Fn(u64, u64) + Sync),
-    ) -> Result<Installed> {
-        Ok(match choose(cli, found) {
-            Action::Use(installed) => {
-                status(&format!("using installed agent v{}", installed.label));
-                installed
-            }
-            Action::Refuse(installed) => bail!(
-                "the installed agent is v{}, but this shipdeck is v{label}. An agent with a \
-                 newer major version cannot serve it: this shipdeck requires agent major {}. \
-                 Change the agent installation to a v{}.x release.",
-                installed.label,
-                cli.major,
-                cli.major,
-            ),
-            Action::Replace | Action::Install => {
-                status("checking the server's CPU and C library");
-                let target = binary::target_for(session).await?;
-                let path = if let Some(local) = std::env::var_os(development::BINARY_ENV) {
-                    development::install(
-                        session,
-                        prefix,
-                        local.as_ref(),
-                        target,
-                        label,
-                        status,
-                        bytes,
-                    )
-                    .await?
-                } else {
-                    status("downloading the shipdeck agent");
-                    install::install(session, prefix, target, label, status).await?
-                };
-                Installed {
-                    version: *cli,
-                    label: label.to_string(),
-                    path,
-                }
-            }
-        })
-    }
-
-    async fn hello(&self, shell_env: bool) -> Result<AgentHelloResult> {
+    async fn hello(&self, shell_env: bool) -> Result<AgentHelloResult, ConnectionError> {
         self.handle
             .request(
                 HELLO,
@@ -214,7 +109,6 @@ impl Agent {
                 },
             )
             .await
-            .map_err(|err| anyhow!("the agent refused the hello: {err}"))
     }
 
     /// Hashes files from the live release using the connected agent.
@@ -385,6 +279,202 @@ impl Agent {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Startup<'a> {
+    session: &'a Session,
+    prefix: &'a str,
+    cli: &'a Version,
+    label: &'a str,
+    found: &'a [Installed],
+    shell_env: bool,
+    status: &'a (dyn Fn(&str) + Sync),
+    bytes: &'a (dyn Fn(u64, u64) + Sync),
+}
+
+impl Startup<'_> {
+    /// Chooses the installed agent or installs one when needed.
+    async fn select(self) -> Result<Selection> {
+        let explicit = std::env::var_os(development::BINARY_ENV).is_some();
+        match selection_choice(explicit, self.cli, self.found) {
+            Choice::Explicit | Choice::Installed(Action::Replace | Action::Install) => {
+                let installed = self.install_agent(None).await?;
+                Ok(Selection {
+                    installed,
+                    reused: false,
+                })
+            }
+            Choice::Installed(Action::Use(installed)) => {
+                (self.status)(&format!("using installed agent v{}", installed.label));
+                Ok(Selection {
+                    installed,
+                    reused: true,
+                })
+            }
+            Choice::Installed(Action::Refuse(installed)) => bail!(
+                "the installed agent is v{}, but this shipdeck is v{}. An agent with a \
+                 newer major version cannot serve it: this shipdeck requires agent major {}. \
+                 Change the agent installation to a v{}.x release.",
+                installed.label,
+                self.label,
+                self.cli.major,
+                self.cli.major,
+            ),
+        }
+    }
+
+    /// Installs the explicit local binary or the release for this version.
+    async fn install_agent(self, agent_protocol: Option<u32>) -> Result<Installed> {
+        (self.status)("checking the server's CPU and C library");
+        let target = binary::target_for(self.session).await?;
+        if let Some(local) = std::env::var_os(development::BINARY_ENV) {
+            return development::install(
+                self.session,
+                self.prefix,
+                local.as_ref(),
+                target,
+                self.status,
+                self.bytes,
+            )
+            .await;
+        }
+        (self.status)("downloading the shipdeck agent");
+        match install::install(self.session, self.prefix, target, self.label, self.status).await {
+            Ok(path) => Ok(Installed {
+                version: *self.cli,
+                label: self.label.to_string(),
+                path,
+            }),
+            Err(err) => {
+                let protocol = match agent_protocol {
+                    Some(protocol) => Some(protocol),
+                    None => installed_protocol(self.session, self.prefix, self.found).await,
+                };
+                bail!(
+                    "{}",
+                    release_failure_message(protocol, PROTOCOL, self.label, &format!("{err:#}"))
+                )
+            }
+        }
+    }
+
+    /// Runs the same install path once after a hello refusal.
+    async fn reinstall(self, agent_protocol: Option<u32>) -> Result<Selection> {
+        (self.status)("installing a compatible agent");
+        let installed = self.install_agent(agent_protocol).await?;
+        Ok(Selection {
+            installed,
+            reused: false,
+        })
+    }
+
+    /// Starts one selected agent and performs its hello.
+    async fn attempt(self, selected: Selection) -> Result<Attempt<Agent>> {
+        let path = selected.installed.path;
+        let command = layout::launch_command(self.prefix, &path, &self.session.user);
+        (self.status)("starting the agent");
+        let stream = self.session.open_stream(&command).await?;
+        let (read, write) = tokio::io::split(stream);
+        let connection = Connection::start(read, write);
+        let handle = connection.handle();
+        let logs: LogViews = Arc::new(Mutex::new(HashMap::new()));
+        let watched = Arc::clone(&logs);
+        let commands = super::ops::CommandRuns::default();
+        let watched_commands = commands.clone();
+        let services = super::ops::ServiceLines::default();
+        let watched_services = services.clone();
+        let done = Arc::new(Notify::new());
+        let ended = Arc::clone(&done);
+        let task = tokio::spawn(async move {
+            let mut connection = connection;
+            while let Some(incoming) = connection.recv().await {
+                if let shipdeck_protocol::connection::Incoming::Other {
+                    id: None,
+                    method,
+                    params,
+                } = incoming
+                {
+                    super::ops::deliver_log(&watched, &method, &params);
+                    super::ops::deliver_command(&watched_commands, &method, &params);
+                    super::ops::deliver_service_line(&watched_services, &method, &params);
+                }
+            }
+            watched
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+            watched_commands.close();
+            watched_services.close();
+            ended.notify_one();
+        });
+
+        let mut agent = Agent {
+            handle,
+            task: task.abort_handle(),
+            version: String::new(),
+            os: String::new(),
+            arch: String::new(),
+            path: path.clone(),
+            prefix: self.prefix.to_string(),
+            operator: self.session.user.clone(),
+            logs,
+            commands,
+            services,
+            done,
+            lock_token: Mutex::new(None),
+        };
+        (self.status)("waiting for the agent to answer");
+        let answer = match tokio::time::timeout(HELLO_TIMEOUT, agent.hello(self.shell_env)).await {
+            Err(_) => bail!("the agent at {path} did not answer"),
+            Ok(Ok(answer)) => answer,
+            Ok(Err(ConnectionError::Rpc(object))) if object.code == code::PROTOCOL_VERSION => {
+                return Ok(Attempt::Refused {
+                    protocol: layout::protocol_from_message(&object.message),
+                });
+            }
+            Ok(Err(err)) => bail!("the agent refused the hello: {err}"),
+        };
+        if answer.protocol != PROTOCOL {
+            return Ok(Attempt::Refused {
+                protocol: Some(answer.protocol),
+            });
+        }
+        let actual = Version::parse(&answer.version)?;
+        if actual.major != self.cli.major {
+            bail!(
+                "the agent at {path} says it is v{}, but this shipdeck requires agent major {}",
+                answer.version,
+                self.cli.major
+            );
+        }
+        if answer.version != selected.installed.label {
+            bail!(
+                "the agent at {path} is labeled v{}, but it reports v{}",
+                selected.installed.label,
+                answer.version
+            );
+        }
+        agent.version = answer.version;
+        agent.os = answer.os;
+        agent.arch = answer.arch;
+        Ok(Attempt::Ready(agent))
+    }
+}
+
+/// The installed agent's protocol, read from the newest installation.
+async fn installed_protocol(session: &Session, prefix: &str, found: &[Installed]) -> Option<u32> {
+    let mut candidates: Vec<_> = found.iter().collect();
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.version));
+    for candidate in candidates {
+        if let Ok(Some(protocol)) = layout::protocol_of(session, prefix, &candidate.path).await {
+            return Some(protocol);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod tests;
 impl Drop for Agent {
     fn drop(&mut self) {
         self.commands.close();

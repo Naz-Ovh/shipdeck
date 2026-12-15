@@ -8,10 +8,12 @@
 
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use shipdeck_protocol::message::agent::PROTOCOL;
 
 use super::binary;
 use super::layout::{self, binary_path, privileged, version_dir};
+use super::version::{Installed, Version};
 use crate::ssh::{Session, sh_quote};
 
 /// A download on a slow link plus unpacking, with a hard stop.
@@ -31,7 +33,8 @@ pub(super) async fn install(
     status: &(dyn Fn(&str) + Sync),
 ) -> Result<String> {
     status("downloading and installing the agent");
-    let script = install_script(&download_body(target), label);
+    let body = download_body(target);
+    let script = install_script(&body, Some(label), PROTOCOL);
     run(session, prefix, &script).await?;
     Ok(binary_path(label))
 }
@@ -39,7 +42,8 @@ pub(super) async fn install(
 /// Installs an explicitly chosen local development agent from `source`.
 ///
 /// The source is user-writable. Root copies it once into private staging,
-/// checks the copied bytes, and runs only the root-owned copy.
+/// checks the copied bytes, and runs only the root-owned copy. The version it
+/// reports chooses the install directory.
 ///
 /// # Errors
 ///
@@ -50,35 +54,43 @@ pub(super) async fn install_uploaded(
     prefix: &str,
     source: &str,
     digest: &str,
-    label: &str,
-) -> Result<String> {
+) -> Result<Installed> {
     let body = upload_body(source, digest);
-    let script = install_script(&body, label);
-    run(session, prefix, &script).await?;
-    Ok(binary_path(label))
+    let script = install_script(&body, None, PROTOCOL);
+    let output = run(session, prefix, &script).await?;
+    let label = output.stdout.trim().to_string();
+    let version = Version::parse(&label).context("reading the installed agent version")?;
+    Ok(Installed {
+        version,
+        label: label.clone(),
+        path: binary_path(&label),
+    })
 }
 
-async fn run(session: &Session, prefix: &str, script: &str) -> Result<()> {
+async fn run(session: &Session, prefix: &str, script: &str) -> Result<crate::ssh::Output> {
     let command = privileged(prefix, script);
-    session
+    let output = session
         .exec_raw_within(&command, INSTALL_TIMEOUT)
         .await?
         .check("installing the shipdeck agent")?;
-    Ok(())
+    Ok(output)
 }
 
 /// The locked, atomic installer around one source-specific body.
-fn install_script(body: &str, label: &str) -> String {
-    let mut script = install_head(label);
+fn install_script(body: &str, expected: Option<&str>, protocol: u32) -> String {
+    let mut script = install_head(protocol);
+    match expected {
+        Some(label) => script.push_str(&download_target(label)),
+        None => script.push_str("mkdir \"$stage/publish\"\n"),
+    }
     script.push_str(body);
-    script.push_str(INSTALL_TAIL);
+    script.push_str(&install_tail(expected.is_some()));
     script
 }
 
 /// The checks and lock that run before the source-specific body.
-fn install_head(label: &str) -> String {
+fn install_head(protocol: u32) -> String {
     let root = layout::AGENT_ROOT;
-    let target = version_dir(label);
     format!(
         r#"set -eu
 umask 022
@@ -88,8 +100,7 @@ for tool in mktemp chown chmod stat sha256sum awk tar find install; do
   command -v "$tool" >/dev/null 2>&1 || {{ echo "$tool is required to install the agent" >&2; exit 1; }}
 done
 root={root}
-version={version}
-target={target}
+protocol={protocol}
 parent=$(dirname "$root")
 [ ! -L "$parent" ] || {{ echo "$parent must not be a symbolic link" >&2; exit 1; }}
 [ ! -L "$root" ] || {{ echo "$root must not be a symbolic link" >&2; exit 1; }}
@@ -97,20 +108,6 @@ base=$(dirname "$parent")
 [ "$(stat -c %U -- "$base")" = root ] || {{ echo "$base must be owned by root" >&2; exit 1; }}
 base_mode=$(stat -c %a -- "$base")
 [ $((0$base_mode & 022)) -eq 0 ] || {{ echo "$base must not be writable by group or other" >&2; exit 1; }}
-secure=yes
-dir="$target"
-while [ "$dir" != / ]; do
-  if [ ! -d "$dir" ] || [ -L "$dir" ] || [ "$(stat -c %U -- "$dir")" != root ]; then
-    secure=no
-    break
-  fi
-  mode=$(stat -c %a -- "$dir")
-  if [ $((0$mode & 022)) -ne 0 ]; then
-    secure=no
-    break
-  fi
-  dir=$(dirname -- "$dir")
-done
 mkdir -p "$root"
 for dir in "$parent" "$root"; do
   chown root:root "$dir"
@@ -150,28 +147,70 @@ else
   printf '%s' "$$" > "$lock_dir/pid"
 fi
 stage=$(mktemp -d "$root/.install.XXXXXXXX")
+"#,
+        root = sh_quote(root),
+    )
+}
+
+/// The fixed target checks and reuse check for a downloaded release.
+fn download_target(label: &str) -> String {
+    let target = version_dir(label);
+    format!(
+        r#"version={version}
+target={target}
+secure=yes
+dir="$target"
+while [ "$dir" != / ]; do
+  if [ ! -d "$dir" ] || [ -L "$dir" ] || [ "$(stat -c %U -- "$dir")" != root ]; then
+    secure=no
+    break
+  fi
+  mode=$(stat -c %a -- "$dir")
+  if [ $((0$mode & 022)) -ne 0 ]; then
+    secure=no
+    break
+  fi
+  dir=$(dirname -- "$dir")
+done
 if [ "$secure" = yes ] && [ -f "$target/agent" ] && [ ! -L "$target/agent" ]; then
   if [ "$(stat -c %U -- "$target/agent")" = root ]; then
     mode=$(stat -c %a -- "$target/agent")
-    if [ $((0$mode & 022)) -eq 0 ] && [ "$("$target/agent" --version 2>/dev/null || true)" = "shipdeck-agent $version" ]; then
+    if [ $((0$mode & 022)) -eq 0 ] && [ "$("$target/agent" --version 2>/dev/null || true)" = "shipdeck-agent $version" ] && [ "$("$target/agent" --protocol </dev/null 2>/dev/null || true)" = "$protocol" ]; then
       exit 0
     fi
   fi
 fi
 mkdir "$stage/publish"
 "#,
-        root = sh_quote(root),
         version = sh_quote(label),
         target = sh_quote(&target),
     )
 }
 
-/// The publish and cleanup that run after the source-specific body.
-const INSTALL_TAIL: &str = r#"chown root:root "$stage/publish"
+/// The verification, publish, and cleanup that run after the source body.
+fn install_tail(download: bool) -> String {
+    let version_check = if download {
+        r#"[ "$out" = "shipdeck-agent $version" ] || { echo "the agent does not report version $version" >&2; exit 1; }
+"#
+    } else {
+        r#"case "$out" in
+  "shipdeck-agent "*) ;;
+  *) echo 'the uploaded agent does not report its version' >&2; exit 1 ;;
+esac
+version=${out#shipdeck-agent }
+printf '%s' "$version" | awk '{ ok = ($0 ~ /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$/) } END { exit !ok }' || { echo 'the uploaded agent has an invalid version label' >&2; exit 1; }
+label=$version
+target="$root/v$version"
+"#
+    };
+    format!(
+        r#"out=$("$stage/publish/agent" --version 2>/dev/null || true)
+{version_check}protocol_out=$("$stage/publish/agent" --protocol </dev/null 2>/dev/null || true)
+[ "$protocol_out" = "$protocol" ] || {{ echo "the agent speaks protocol ${{protocol_out:-unknown}}, and this shipdeck speaks $protocol" >&2; exit 1; }}
+chown root:root "$stage/publish"
 chmod 0755 "$stage/publish"
-[ "$(stat -c %U -- "$stage/publish/agent")" = root ] || { echo 'the staged agent is not root-owned' >&2; exit 1; }
+[ "$(stat -c %U -- "$stage/publish/agent")" = root ] || {{ echo 'the staged agent is not root-owned' >&2; exit 1; }}
 chmod 0755 "$stage/publish/agent"
-[ "$("$stage/publish/agent" --version 2>/dev/null || true)" = "shipdeck-agent $version" ] || { echo "the agent does not report version $version" >&2; exit 1; }
 rm -rf -- "$target"
 mv "$stage/publish" "$target"
 for old in "$root"/v*; do
@@ -182,8 +221,12 @@ for old in "$root"/v*; do
     *) echo "refusing to remove unexpected path $old" >&2; exit 1 ;;
   esac
 done
-[ "$("$target/agent" --version 2>/dev/null || true)" = "shipdeck-agent $version" ] || { echo 'the installed agent did not survive the publish' >&2; exit 1; }
-"#;
+[ "$("$target/agent" --version 2>/dev/null || true)" = "shipdeck-agent $version" ] || {{ echo 'the installed agent did not survive the publish' >&2; exit 1; }}
+[ "$("$target/agent" --protocol </dev/null 2>/dev/null || true)" = "$protocol" ] || {{ echo 'the installed agent protocol changed after publish' >&2; exit 1; }}
+printf '%s' "$version"
+"#,
+    )
+}
 
 /// The body that downloads the release archive and its checksum.
 fn download_body(target: &str) -> String {
@@ -195,11 +238,11 @@ fn download_body(target: &str) -> String {
         r#"archive="$stage/agent.tar.gz"
 sum="$stage/agent.sha256"
 if command -v curl >/dev/null 2>&1; then
-  curl -fsSL --connect-timeout 10 --max-time 45 {url} -o "$archive"
-  curl -fsSL --connect-timeout 10 --max-time 45 {checksum} -o "$sum"
+  curl -fsSL --connect-timeout 10 --max-time 45 {url} -o "$archive" || {{ echo "the v$version agent release could not be downloaded" >&2; exit 1; }}
+  curl -fsSL --connect-timeout 10 --max-time 45 {checksum} -o "$sum" || {{ echo "the v$version agent release checksum could not be downloaded" >&2; exit 1; }}
 elif command -v wget >/dev/null 2>&1; then
-  wget -q --timeout=15 --tries=2 -O "$archive" {url}
-  wget -q --timeout=15 --tries=2 -O "$sum" {checksum}
+  wget -q --timeout=15 --tries=2 -O "$archive" {url} || {{ echo "the v$version agent release could not be downloaded" >&2; exit 1; }}
+  wget -q --timeout=15 --tries=2 -O "$sum" {checksum} || {{ echo "the v$version agent release checksum could not be downloaded" >&2; exit 1; }}
 else
   echo 'neither curl nor wget is installed' >&2
   exit 1
