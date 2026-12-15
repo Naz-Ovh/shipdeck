@@ -1,5 +1,195 @@
 # Handoff
 
+## The agent owns every server command — 2026-12-16
+
+The engine now does only local work plus installing, starting and talking to
+the agent. Every server step is a typed agent message; no SSH script fallback
+remains outside `crates/engine/src/agent/` and `crates/engine/src/ssh/`.
+`crates/engine/src/remote/` is a thin layer over agent messages. Deploy and
+TUI/CLI now use the same service, status, logs and facts paths. `shipdeck tree`
+runs without server details. Health fetch and probe run in the agent, and the
+unconfirmed-switch warning is fixed by `health_passed`, `deploy_completed`,
+`rollback_completed` and `activation_verified`, with a one-time check on the
+next deploy.
+
+Protocol version is `4`. New messages: `agent/run_command` with
+`agent/command_line`, `agent/command_ended` and `agent/command_lease`;
+`agent/health_fetch` and `agent/health_probe`; `agent/create_app_dir`,
+`agent/install_unit`, `agent/retire_process` and `agent/static_status`.
+`agent/hello` carries `shell_env`, and each execution user's own login shell
+(`getent passwd`, `-i -l`, stdin closed, 20 s limit) is captured once per
+connection with a plain-environment fallback whose reason goes to stderr,
+`/var/lib/shipdeck/agent.log` and `server_facts` notes. The command lease is
+`.shipdeck.command` with the token in `SHIPDECK_COMMAND_LEASE`.
+
+Docs updated: `docs/code/agent.md`, `docs/code/remote.md`,
+`docs/feature/agent.md`, `docs/project-progress.html` (row `p3a5`),
+`docs/visual/Plan/spec.html` and this handoff. Each phase has its own commit on `config-v2`.
+
+Checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
+and `cargo test --workspace` all pass.
+
+Open: a live test on a disposable server with PM2 installed through nvm in
+`~/.bashrc`; publishing `v0.11.1`; `crates/engine/src/config/load_tests.rs`
+is at 797 lines, near the 800-line cap.
+
+The workspace version is now `0.11.1` (`just version 0.11.1`). `v0.10.0` and `v0.11.0`
+were never published. `CHANGELOG.md` covers 0.8.1 to 0.11.1. The lockfile is off
+the yanked crates, every dependency is on its latest release, the agent finds
+`runuser` by full path, and an agent with another protocol is never reused.
+The fix brief is archived at `.agents/task/archive/urgent-arch-fix.md`.
+
+## Server setup removed — 2026-11-12
+
+Owner's rule: any SSH user may log in, root included, but it must become root
+with no password (root, or full `NOPASSWD: ALL` sudo). Limited sudo rules are
+not supported. All setup helpers are gone: `shipdeck setup` (`--access`,
+`--sudo-password`), the TUI's `:setup`, `scripts/server-setup.sh`, the
+`server/setup` protocol method, and the per-command sudo checks. The agent
+launch check (`agent/layout.rs`, `sudo -n -- sh -c 'id -u'`) is the one access
+check; its error gives the sudoers lines (a dot in the user becomes `_` in the
+file name, since sudo skips dotted names). Tracker rows `p3c1` and `p0d3` are
+`dropped`. `just verify` 471 passed; `just build-doc` passed. Not committed.
+The desktop mockup still shows sudo-rule samples.
+
+Owner's rule: until v1.0.0 the protocol may break; keep it generic
+(`docs/code/protocol.md`). So the ten unused typed helpers on
+`protocol::Connection` (`status_get` … `rollback_start`) and the five error
+codes never sent (`UNKNOWN_RELEASE`, `NO_CONNECTION`, `CANCELLED`,
+`HOST_KEY_REFUSED`, `SHUTTING_DOWN`) are removed; apps use `request(method, …)`.
+`Session::exec_input` (setup's sudo password on stdin) is removed too. The
+agent crate had no unused code.
+
+## Old docs and unused code purged — 2026-11-12
+
+Not committed yet. `just verify` passed (472 tests, 0 failed) and
+`just build-doc` passed.
+
+- **Deleted pages (format 1):** `docs/feature/deployment-config.md`,
+  `static-site-mode.md`, `monorepo-deploy.md`, `docs/plan.md`. The manual,
+  the website and `config-v2.md` cover each of their sections. Tracker rows
+  and `examples/monorepo/README.md` now link to `config-v2.md`.
+- **Orphan tests:** `build/build_test.rs` and `agent/inspect_release_tests.rs`
+  are wired in (one test moved to `run_command`, one to
+  `.shipdeck/release.json`). `rpc/session_test.rs` was an old copy of
+  `session_tests.rs` and is deleted. `init_test.rs` is deleted too, but its
+  checks that still apply are ported to `init_tests.rs`: preset names,
+  quoting, a bad value, name rules, `write` keeping files, `relative`, and the
+  field comments. The server user error now names `server.ssh.user`, as
+  the website says.
+- **Dead code removed:** `has_process`, `binary_name`, `release_health`,
+  `is_project_path`, `manager_label`, `init::deploy_file`, `EXTRA_ENV`,
+  `Step::needs_rollback` (its test went with it).
+- **Bug fixed:** the plain-SSH release list (no agent) read
+  `releases/<id>/release.json`; it is `.shipdeck/release.json` now.
+- **Old names fixed:** the lefthook version hook reads `examples/*/deploy.yaml`;
+  `shipdeck man`'s example key was `service.env`, which no longer exists;
+  config errors said `shipdeck.yaml` for any file; the website's screens page
+  shows the 12 steps and the real panel sections.
+- **Kept on purpose:** the typed `Connection` helpers in `crates/protocol`
+  with no callers (one per method, a client API), and the unused error codes
+  in `wire.rs` (part of the documented protocol).
+
+## Config format 2 — 2026-11-11
+
+The config, the release layout and the deploy pipeline were rebuilt to the
+design in `docs/feature/config-v2.md`, the `binary` steer
+(`.agents/task/config-v2-steer-01-binary.md`) and steer 2
+(`.agents/task/config-v2-steer-02-cli-and-fixes.md`), which wins over both.
+The old format is gone, not kept beside the new one: an old file fails with
+unknown-key problems and there is no migration command.
+
+### What the tree holds now
+
+- **Config.** `crates/engine/src/config/` is built around `RootFile`
+  (`root: true`, `deploys`) and `DeployFile` (`types.rs`), placeholders
+  (`placeholders.rs`), the three path forms (`paths.rs`), the value rules
+  (`rules.rs`), and one resolved `Deployment` (`resolve.rs`). `load.rs` reads
+  the root file, or the files named on the command line, in three passes.
+  `DeployEntry` is a deploy file's path or the deploy written in place.
+- **The manager.** `Process.manager: Option<KeepUp>` in the written type; after
+  resolve, `Manager::{Systemd(Systemd), Pm2(Pm2), Oxmgr(Oxmgr)}` carries its
+  block. `ManagerKind` is the `Copy` label used by `init`, setup and the TUI.
+  It owns rather than borrows because `Server` is moved into `tokio::spawn`.
+- **One pipeline.** `deploy/` is preflight, build, upload, setup, backup, switch,
+  restart, nginx, health, done, rollback, failed, over one `Deployment` with a
+  list of apps.
+- **Release plan.** `bundle/plan.rs` computes every path the next release holds;
+  `deploy` and `shipdeck tree` both use it. `bundle/content.rs` hashes it,
+  fingerprints it and packs it.
+- **Layout.** Shipdeck's files live in `.shipdeck/` in each release:
+  `release.json`, `settings.json`, `<process>.service`, `<process>.pm2.json`.
+  Nginx and oxmgr files are not written until those parts are built.
+- **Commands.** `shipdeck -C <dir> -c <file> deploy <deploy>`, plus `rollback`,
+  `releases`, `server-info`, `work`, `events`, `setup` and `tree`. A `<deploy>`
+  is a name from the root file, or a `.yaml`/`.yml` file; `Target` is parsed
+  once. `--shipdeckfile` is removed.
+- **Parse only.** `nginx:` and `oxmgr:` are read and checked; a deploy that uses
+  either stops at preflight. `systemd.instances`, `{{INSTANCE}}` and `@` in a
+  process name are refused.
+
+### Reviews 1 to 3
+
+The review is `docs/review/config-v2-rewrite-review.md`. Every finding is fixed
+and has a test; the report has the per-item table. In short: placeholders expand
+in commands, `process.env`, the PM2 file, unit `Environment=` and `health.url`
+through one `Deployment::expand`; an automatic rollback runs
+`rollback.server` then `rollback.local` with `SHIPDECK_PREVIOUS`; `--on-failure`
+is optional; dead code and `let _ =` silencers are gone; one `deploy_completed`;
+no placeholder files; full paths in file errors. The third review's check
+failures are fixed (extension check, `log_command`, test lints, `just protocol`,
+`cargo fmt`), `--help` and the report headings say root file, and every doc,
+example and record is updated, including the new `examples/inline/`.
+
+### Checks
+
+`just fmt`, `just protocol`, `just schema` (twice; `md5sum -c` all `OK`),
+`cargo check --workspace --all-targets`, strict pedantic and performance
+Clippy, `cargo test --workspace` (398 passed, 0 failed), `just verify` and
+`just build-doc` all passed. `shipdeck tree` on a copy of
+`docs/feature/config-v2/universabile/` matches the design's tree.
+
+`just build-doc` passed after the latest website edits. The Podman SSH suite
+(`tests/monorepo_ssh.py`) is rewritten for the new format with every scenario
+the task lists, but it was **not run**: this machine has no container and no
+`sshd`.
+
+### Docs
+
+The manual (`apps/cli/manual/`), `README.md`, `docs/code/`,
+`docs/website/content/docs/`, `docs/visual/Plan/spec.html` and
+`docs/project-progress.html` (row `p0c7`) are updated. `guides/deploy-root.mdx`
+is gone; `upgrading.mdx` has the format 2 section and the key map.
+
+The report is `.agents/task/config-v2-rewrite-report.md`.
+
+## Live progress and named phases — 2026-11-09
+
+Headless deploys now print each step as `[n/steps]` and name the slow
+phases: local project, SSH opening, login, connected, shell environment,
+agent check, local agent upload, agent start, server facts.
+
+Progress shows a ten-cell bar, amount, percent, and for bytes a rate and
+time left. On a terminal one line is rewritten in place under the log
+rows; in CI each update is an append-only line. A silent step repeats its
+last progress/activity after 5 seconds. Agent uploads report real bytes
+through the pool status callbacks.
+
+The justfile installs `shipdeck` and `shipdeck-agent` into `~/.local/bin`
+with `--force`. Work is uncommitted; `just verify` and the docs build
+passed. Not verified with a real SSH server.
+
+## TUI and monorepos — 2026-11-09
+
+`shipdeck ./scripts/deploy` on a folder with several apps failed with
+`its shipdeck.yaml cannot be read any more`. The cause was not the file name:
+`run_tui` loaded every workspace project as a single `Deployable`, so a
+monorepo with `apps:` could not parse. The TUI still does not render
+monorepos. It now loads `Deployment`, prints the real config problems, and
+names a monorepo with the headless command to use:
+`shipdeck deploy <root> <name>`. A mixed workspace still shows its single
+apps. Uncommitted at the time of writing; `just verify` passed.
+
 ## Config file renamed to shipdeck.yaml — 2026-11-09
 
 Discovery, `init`, the manual, docs, examples and tests now use
@@ -958,3 +1148,21 @@ formatting, and strict workspace Clippy pass.
 The production receiver has the same narrow window: an agent that spawns a
 command while it releases a project lock can make a stale upload ticket look
 valid for the fork-to-exec interval. Not changed; it needs an owner decision.
+
+## Server details outside the file — 2026-11-11
+
+Built the "Server details outside the file" rules of `docs/feature/config-v2.md`.
+
+- `${NAME}` in `server.ssh.host`, `port`, `user`; flags `-H/-P/-U`; `SHIPDECK_SSH_*`;
+  `.env` and `-E/--env-file` (crate `dotenvy` 0.15.7, the owner approved it).
+- One place: `crates/engine/src/config/server_inputs.rs` (order, `${}`, one-deploy rule) and
+  `env.rs` (real env over `.env`). The CLI sends flags, `env_file` and the run's deploy names
+  in `workspace/open`; `ssh_from` comes back in `DeployableInfo` and the console prints it.
+- `--key` is now `--key-file`. The login code moved from `main.rs` to `apps/cli/src/login.rs`
+  (`main.rs` was at the 800-line cap).
+- `port` is `Port` (number or text); the schema and protocol schema were regenerated.
+- Choices the spec left open: a bad `${...}` name is an error; an empty real variable counts
+  as not set; the TUI works with exactly one deploy and refuses the flags with more.
+- A missing `${NAME}` stops only a run that uses that deploy; others are listed as unavailable
+  (`Deployment.unavailable`, `DeployableInfo.unavailable`, error code -32010); the TUI shows a notice.
+- Not run: the Podman SSH suite, and a real deploy with these options.

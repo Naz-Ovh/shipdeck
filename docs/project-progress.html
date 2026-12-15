@@ -236,10 +236,14 @@
     <aside class="next">
       <h2>Up next</h2>
       <ol>
+        <li>Owner: run a live test on a disposable server with PM2 installed through nvm in <code>~/.bashrc</code>: deploy, then TUI restart, status, logs and <code>server-info</code> all find PM2 (<a href="#p3a5">p3a5</a>).</li>
+        <li>Owner: publish <code>v0.11.1</code> for the agent protocol and release archives (<a href="../docs/code/release-process.md">release process</a>).</li>
+        <li>Server setup is removed, on your decision of 2026-11-12 (<a href="#p3c1">p3c1</a>). The SSH user must be root, or have full <code>NOPASSWD: ALL</code> sudo. Shipdeck checks this on connect and says how to grant it. Try it on a real server, then say yes or what to change.</li>
+        <li>Server details can come from <code>${NAME}</code> in the deploy file, a <code>.env</code> file, or <code>-H</code>, <code>-P</code>, <code>-U</code> for one deploy; <code>--key</code> is now <code>--key-file</code> (<a href="#p0c8">p0c8</a>). Try it on a real server, then say yes or what to change.</li>
+        <li>Config format 2 is built: a root file plus one deploy per deploy (a file or written in place), twelve steps, <code>.shipdeck/</code> in each release, <code>shipdeck tree</code>, and <code>binary</code> with <code>{ path, to }</code> (<a href="#p0c7">p0c7</a>). The old format is refused. Nginx and oxmgr are parsed and stop a deploy at preflight.</li>
+        <li>Owner: run the Podman SSH suite for config format 2 (<code>docs/code/monorepo-ssh-tests.md</code>). It is rewritten but unrun here: this machine has no container and no <code>sshd</code>.</li>
         <li>Monorepo deployment is built and verified through SSH in Podman: shared releases, saved app settings, rollback, controls, and logs (<a href="#p1d3">p1d3</a>). Nginx and oxmgr remain future work.</li>
-        <li>Static sites are built: <code>static:</code> next to <code>service:</code>, no process, and a stable path for nginx. Start with <a href="../docs/feature/static-site-mode.md">the plan</a> and <code>examples/static</code>; the owner has not tried it yet (<a href="#p4a0">p4a0</a>).</li>
-        <li>The config file is now <code>shipdeck.yaml</code> or <code>shipdeck.yml</code>; <code>deploy.yaml</code> is no longer read. Existing projects need one <code>mv</code> (<a href="#p0c6">p0c6</a>).</li>
-        <li>The privileged-agent policy is built and verified in Podman: root-owned <code>/opt/shipdeck/agent/v&lt;version&gt;/agent</code>, sudo launch, same-major compatibility, newer-major refusal, atomic installs, and explicit app users (<a href="#p3a1">p3a1</a>, <a href="#p3d1">p3d1</a>). This needs a major release because the install and execution contracts changed. The owner must choose and publish the version.</li>
+        <li>The privileged-agent policy is built and verified in Podman: root-owned <code>/var/lib/shipdeck/agent/v&lt;version&gt;/agent</code>, sudo launch, protocol compatibility, newer-major refusal, atomic installs, and explicit app users (<a href="#p3a1">p3a1</a>, <a href="#p3d1">p3d1</a>). The owner changed the compatibility rule on 2026-12-16: an incompatible agent is replaced, and <code>SHIPDECK_AGENT_BINARY</code> wins when set. This needs a major release because the install and execution contracts changed. The next release is <code>v0.11.1</code>.</li>
         <li>Agent completion remains verified: all ten findings in the <a href="../docs/review/agent-completion-review.md">agent completion review</a> are fixed. A release still needs the four <code>shipdeck-agent-*</code> archives. Follow the <a href="../.agents/task/agent-completion.md">agent completion plan</a> and the handoff.</li>
         <li>Owner: answer the remaining decisions marked <b>waiting</b>: four for the desktop app (<a href="#p2d1">p2d1</a> to <a href="#p2d4">p2d4</a>).</li>
         <li>Owner: five changes since version 0.6.1 are built but not released. They are Windows support (<a href="#p0f2">p0f2</a>), release details with <kbd>D</kbd> (<a href="#p0b3">p0b3</a>), wrapped log lines (<a href="#p0e3">p0e3</a>), the check for Windows line endings (<a href="#p0c4">p0c4</a>), and the end of support for pre-0.6 releases (<a href="#p0c5">p0c5</a>). Try them, then say when to make a release.</li>
@@ -260,6 +264,7 @@
         <li><span class="s s-waiting">waiting</span> Waiting for your answer.</li>
         <li><span class="s s-planned">planned</span> Agreed, but not started.</li>
         <li><span class="s s-deferred">deferred</span> For later.</li>
+        <li><span class="s s-dropped">dropped</span> Removed on the owner's decision; the row stays as history.</li>
       </ul>
     </div>
 
@@ -268,7 +273,7 @@
 </div>
 
 <script>
-const UPDATED = "2026-11-08";
+const UPDATED = "2026-12-16";
 // Status rules: never start a "planned" step without the owner's go. Only the owner moves a step to "done".
 // Each phase: { n, title, short (for the road at a glance), c (its colour), blurb, subs }.
 // Each item: [id, title, status, date, body (HTML), references (optional)].
@@ -280,13 +285,13 @@ const PLAN = [
   { title: "Deploy", items: [
    ["p0a1", "Build on your PC, deploy over SSH", "done", "2026-10-14",
     "<p>shipdeck builds your project on your own PC. Then it sends the project to your server over SSH and runs it there as a systemd service.</p><p>Every deploy becomes a new release in its own folder. The live release is never changed in place.</p>",
-    "<code>crates/engine</code> · docs/plan.md"],
+    "<code>crates/engine</code>"],
    ["p0a2", "Any project: Rust, Go, Node.js, Python", "done", "2026-10-14",
     "<p>One file, <code>shipdeck.yaml</code>, says what to build, what to send and how to start the project. You can send a binary, a folder of files, or both.</p><p>A binary is checked against the server's CPU and glibc before anything is sent. So a build that cannot run there stops early.</p>",
     "<code>examples/</code> · README.md"],
    ["p0a3", "Eleven steps, each with your own commands", "done", "2026-10-15",
     "<p>A deploy runs these steps in order: preflight, build, pack, upload, unpack, setup, backup, switch, restart, health and done. If something fails, a step called failed runs.</p><p>Most steps can run your own commands: on your PC, on the server, or both. For example, <code>npm ci --omit=dev</code> can run on the server before the new release goes live.</p>",
-    "<code>pipeline:</code> in shipdeck.yaml · docs/plan.md, “The deploy, step by step”"],
+    "<a href=\"../docs/feature/config-v2.md\">config format 2</a>, “Steps”"],
    ["p0a4", "Rollback when the health check fails", "done", "2026-10-14",
     "<p>After the switch, shipdeck checks that the new release is healthy. If it is not, shipdeck asks whether to roll back. With no answer in 30 seconds, it rolls back by itself.</p><p>With <code>rollback: auto</code>, it never asks.</p>",
     "<code>pipeline.failed.rollback</code>"],
@@ -303,7 +308,7 @@ const PLAN = [
   { title: "Releases and rollback", items: [
    ["p0b1", "Every release is kept; roll back to any of them", "done", "2026-10-14",
     "<p>Each deploy is kept. By default, 5 releases stay unpacked and 15 more are kept only as compressed backups: 20 versions in total.</p><p>You can roll back to any of them, from the Releases screen or with the <code>rollback</code> command. shipdeck refuses to roll back to a folder it did not name.</p>",
-    "<code>pipeline.backup.keep</code> · docs/plan.md, “Layout on the server”"],
+    "<code>release.steps.backup.keep</code> · <a href=\"../docs/feature/config-v2.md\">config format 2</a>, “Backups and rollback”"],
    ["p0b2", "A backup of each release", "done", "2026-10-15",
     "<p>After setup, each release is saved as one compressed file on the server. By default it holds only the files you shipped, not what setup made (like <code>node_modules</code>). So it is about the size of the upload.</p><p>Rolling back to an old release unpacks this file and runs setup again.</p>",
     "<code>pipeline.backup.files</code>"],
@@ -328,8 +333,16 @@ const PLAN = [
     "<p>Old formats from before version 0.6 are no longer read. The code no longer carries the old paths.</p><p>It is in the code, but not in a release yet.</p>",
     ""],
    ["p0c6", "shipdeck.yaml is the config file name", "built", "2026-11-09",
-    "<p>Discovery reads <code>shipdeck.yaml</code> or <code>shipdeck.yml</code>. <code>deploy.yaml</code> and <code>deploy.yml</code> are no longer read. <code>init</code>, the manual, docs and examples use the new name.</p><p>The JSON Schema file keeps its name, <code>deploy.schema.json</code>, because editors already point at it.</p>",
+    "<p>Discovery reads <code>shipdeck.yaml</code> or <code>shipdeck.yml</code>. <code>deploy.yaml</code> and <code>deploy.yml</code> are no longer read. <code>init</code>, the manual, docs and examples use the new name.</p><p>The JSON Schema file keeps its name, <code>deploy.schema.json</code>, because editors already point at it.</p><p>Replaced by <a href=\"#p0c7\">p0c7</a>: <code>shipdeck.yaml</code> is now the root file, and each deploy is a <code>deploy.yaml</code>.</p>",
     "<a href=\"../docs/website/content/docs/guides/upgrading.mdx\">upgrading guide</a> · <code>crates/engine/src/config</code>"],
+  ]},
+  { title: "Config format 2", items: [
+   ["p0c7", "One root file, one deploy per deploy, twelve steps", "built", "2026-11-11",
+    "<p>The config is rebuilt as one clean break. A root file, <code>shipdeck.yaml</code> or <code>.shipdeck</code> with <code>root: true</code>, lists the deploys by name; each deploy is one file holding its server, its release and every app, or written in place in the root file. <code>-C</code> moves the project folder, <code>-c</code> names another root file, and a <code>DEPLOY</code> argument is a name or a <code>.yaml</code>/<code>.yml</code> file. Apps are inline, a process picks its manager by the block it writes (<code>systemd</code>, <code>pm2</code>, <code>oxmgr</code>), and every step takes <code>local</code> and <code>server</code> commands with <code>sh</code>, <code>bash</code>, <code>zsh</code>, <code>node</code> or <code>python3</code>.</p><p>Shipdeck's own files moved to <code>.shipdeck/</code> in each release; the resolved config is <code>.shipdeck/settings.json</code>, so a rollback restores the older release's own setup. <code>binary</code> takes <code>{ path, to }</code>. <code>shipdeck tree</code> prints the next release from local files only. The old format is refused, with no migration.</p><p><code>nginx:</code> and <code>oxmgr:</code> are parsed and checked, and a deploy that uses either stops at preflight. The first review found three P1s: placeholders never expanded in commands, an automatic rollback skipped the rollback commands, and <code>--on-failure</code> always overrode the file. All three are fixed, and so is every finding of the second review: dead code removed, one manager enum, <code>{ path }</code> without <code>to</code>, one <code>deploy_completed</code>, no placeholder files in the tree, and full paths in file errors. The third review's findings are closed too: the checks pass again, <code>--help</code>, the report headings and the docs all say root file, and <code>examples/inline/</code> writes a deploy in place. 398 tests pass; formatting, strict Clippy, <code>just verify</code> and both schemas are green. The Podman SSH suite is rewritten for the new format; it has not been run here, because this machine has no container and no <code>sshd</code>.</p>",
+    "<a href=\"../docs/feature/config-v2.md\">the design</a> · <a href=\"code/config.md\">docs/code/config.md</a> · <code>crates/engine/src/config</code>"],
+   ["p0c8", "Server details from variables, .env and flags", "built", "2026-11-11",
+    "<p>A deploy can leave its real server out of the file. <code>server.ssh.host</code>, <code>port</code> and <code>user</code> take <code>${NAME}</code>, which your shell or a <code>.env</code> file fills in. For one deploy, <code>-H</code>, <code>-P</code> and <code>-U</code> (or <code>SHIPDECK_SSH_*</code>) replace them. A flag wins over a variable, and a variable over the file. The output says where a value came from.</p><p><code>.env</code> in the project folder is read, or the file named by <code>-E</code>. Its values fill <code>${NAME}</code>, <code>SHIPDECK_SSH_*</code> and the login variables. Your commands never get them. <code>--key</code> is now <code>--key-file</code>.</p><p>A missing variable stops only a run that uses that deploy. The TUI lists the other deploy as unavailable, with the reason.</p>",
+    "<a href=\"../docs/feature/config-v2.md#server-details-outside-the-file\">the rules</a> · <code>crates/engine/src/config/server_inputs.rs</code>"],
   ]},
   { title: "SSH and the server", items: [
    ["p0d1", "Log in with keys, passwords or ~/.ssh/config names", "done", "2026-10-15",
@@ -338,9 +351,9 @@ const PLAN = [
    ["p0d2", "Server commands get your shell's variables", "done", "2026-10-15",
     "<p>Commands on the server first load the variables your login shell sets. So tools like <code>node</code> or <code>pm2</code> are found the same way as when you log in by hand. You can turn this off with <code>ssh.shell_env: false</code>.</p>",
     "<code>ssh::shell_env</code>"],
-   ["p0d3", "server-setup.sh: an optional deploy user", "done", "2026-10-15",
-    "<p>No server setup is needed: shipdeck deploys as whatever user you choose. If you want a separate user with only the rights one project needs, you run <code>server-setup.sh</code> by hand, as root.</p>",
-    "<code>scripts/server-setup.sh</code> · <code>crates/engine/src/setup</code>"],
+   ["p0d3", "server-setup.sh: an optional deploy user", "dropped", "2026-11-12",
+    "<p>Removed on the owner's decision on 2026-11-12, with every other server setup helper. The deploy user needs root or full password-free sudo; see <a href=\"#p3c1\">p3c1</a>.</p>",
+    ""],
   ]},
   { title: "Screens and scripts", items: [
    ["p0e1", "The terminal UI", "done", "2026-10-14",
@@ -348,7 +361,7 @@ const PLAN = [
     "<code>crates/tui</code>"],
    ["p0e2", "Vim-style commands: :logs, :restart, :stop, :start", "done", "2026-10-16",
     "<p>Type <kbd>:</kbd> on the Deployables screen, as in vim. <code>:logs</code> follows the project's log live. <code>:restart</code> and <code>:stop</code> ask first. <code>:start</code> starts the project.</p>",
-    "<code>remote::control_commands</code>"],
+    ""],
    ["p0e3", "Long log lines wrap", "built", "2026-10-18",
     "<p>Long log lines now wrap onto the next line, instead of being cut off.</p><p>It is in the code, but not in a release yet.</p>",
     ""],
@@ -422,7 +435,7 @@ const PLAN = [
     "<a href=\"code/protocol.md\">docs/code/protocol.md</a> · <code>apps/cli/src/engine.rs</code> · <code>apps/cli/src/console</code>"],
    ["p1d3", "Monorepo deployment through the engine, CLI and TUI", "built", "2026-11-07",
     "<p>Several apps share one verified release, one switch, backups and retention. Saved settings restore app additions, removals and process-manager changes. Global and app commands, status, logs and controls use the engine.</p><p>SSH tests in Podman cover mixed systemd and PM2 managers, external app files, shared data, unchanged content, backup rollback and failure recovery. The 302 workspace tests, strict Clippy checks, and documentation website build passed. Nginx and oxmgr stay deferred.</p>",
-    "docs/feature/monorepo-deploy.md · docs/code/monorepo-ssh-tests.md"],
+    "<a href=\"../docs/feature/config-v2.md\">config format 2</a>, “Apps” · docs/code/monorepo-ssh-tests.md"],
    ["p1d2", "The TUI uses the engine", "built", "2026-11-06",
     "<p>The terminal UI starts the engine as a separate process and asks it for everything: the service state, the releases, a release's files, the live log, a deploy or a rollback. Its questions arrive as messages and the dialogs answer them.</p><p>Every screen looks and works as before. Nothing in the app touches SSH or deploys anything itself any more.</p>",
     "<a href=\"code/protocol.md\">docs/code/protocol.md</a> · <code>crates/tui/src/pump.rs</code> · <code>apps/cli/src/engine.rs</code>"],
@@ -505,7 +518,7 @@ const PLAN = [
    blurb: "A small helper program, <code>shipdeck-agent</code>. The engine prepares it on the first connection, the way VS Code does; the server downloads it over HTTPS from GitHub. It lives at a root-owned <code>/opt</code> path, starts through sudo, and runs only while you are connected. App and PM2 commands still run as the configured service user. It works with files and services directly, instead of through shell scripts.", subs: [
   { title: "The agent", items: [
    ["p3a1", "Prepared on the first connection", "built", "2026-11-08",
-    "<p>The first connection needs root or password-free sudo. The server downloads the matching release from GitHub into <code>/opt/shipdeck/agent/v&lt;version&gt;/agent</code>. Root owns the binary and every parent directory. The install is locked and checksummed, uses private staging, and publishes in one rename.</p><p>Every later connection checks the installed version. Same-major minor and patch differences are allowed. A newer agent major refuses the connection. A newer engine major clears older versions and installs its own release.</p><p>An explicit development binary can be uploaded with <code>SHIPDECK_AGENT_BINARY</code>; root copies and checks it before running. 32-bit ARM needs its own build.</p>",
+    "<p>The first connection needs root or password-free sudo. The server downloads the matching release from GitHub into <code>/var/lib/shipdeck/agent/v&lt;version&gt;/agent</code>. Root owns the binary and every parent directory. The install is locked and checksummed, uses private staging, and publishes in one rename.</p><p>Every later connection checks compatibility: the agent must speak the engine's protocol. For major 0, the version pre-filter compares major.minor, not the major alone, and a newer agent major refuses the connection. Without an explicit binary, an incompatible or missing agent gets the matching release (<code>v&lt;cli version&gt;</code>); if that release is missing, the connection fails, names both protocols, and says to set <code>SHIPDECK_AGENT_BINARY</code> to a <code>shipdeck-agent</code> built from this version. A hello protocol refusal on a reused install triggers one reinstall.</p><p>An explicit development binary can be uploaded with <code>SHIPDECK_AGENT_BINARY</code>; it wins over an installed agent, is verified (checksum, version, protocol), installed under <code>/var/lib/shipdeck/agent/v&lt;its version&gt;/</code>, and used, even replacing a same-version install that speaks another protocol. Root copies and checks it before running. 32-bit ARM needs its own build.</p>",
     "<a href=\"../docs/feature/agent-version-policy.md\">feature: version policy</a>"],
    ["p3a2", "The same messages as the engine", "built", "2026-11-06",
     "<p>The engine and the agent speak the same JSON-RPC, over the SSH connection. That means clear requests and live events, instead of shell scripts and reading their output.</p>",
@@ -516,16 +529,19 @@ const PLAN = [
    ["p3a4", "Final activation and interrupted-work inspection", "built", "2026-11-08",
     "<p>Deploys run while connected, with no background job. Prepare and verify first; activate last. A disconnect during preparation leaves the live release unchanged. On reconnect, <code>shipdeck work</code> and the TUI show the actual live release, service state, unfinished paths, and an activation that never reached a health pass. Cleanup needs the explicit <code>--cleanup</code> flag or the TUI's <code>x</code>, and the server re-checks every path.</p><p>A dropped activation connection exited 5 in Podman and was inspected on reconnect; no success was guessed.</p>",
     "<a href=\"../docs/feature/agent.md\">feature: agent</a>"],
+   ["p3a5", "The agent owns every server command", "built", "2026-12-16",
+    "<p>Every server step is now a typed agent message: deploy-file commands with live output, preflight facts, service status and control, logs, health checks, app folder, systemd unit, retire and static status. The engine opens SSH only to install, start and stream to the agent. Each execution user's own login shell is captured once per connection with a 20 s limit, a plain fallback, and a reason in the agent log; <code>shell_env</code> reaches the agent in <code>agent/hello</code>. The command lease is <code>.shipdeck.command</code> with a token in the process environment.</p><p>The unconfirmed-switch warning is fixed: a passed health step records <code>health_passed</code>, finished deploys and rollbacks confirm, and the next deploy checks an unconfirmed switch once and records <code>activation_verified</code> only when healthy. <code>shipdeck tree</code> runs without server details.</p>",
+    "<a href=\"../docs/code/agent.md\">code: agent</a> · <a href=\"../docs/feature/agent.md\">feature: agent</a>"],
   ]},
   { title: "Memory on the server", items: [
    ["p3b1", "state.db: every event, numbered", "built", "2026-11-08",
-    "<p><code>~/.shipdeck/state.db</code> records numbered events for build, pack, upload, unpack, setup, backup, switch, restart, health, the final outcome, and rollback. <code>shipdeck events --after N</code> replays a page; the TUI shows the newest events with <code>work</code>. The activation check uses the same records.</p>",
+    "<p><code>/var/lib/shipdeck/users/&lt;user&gt;/state.db</code> records numbered events for build, pack, upload, unpack, setup, backup, switch, restart, health, the final outcome, and rollback. <code>shipdeck events --after N</code> replays a page; the TUI shows the newest events with <code>work</code>. The activation check uses the same records.</p>",
     "<a href=\"../docs/feature/agent.md\">feature: agent</a>"],
   ]},
   { title: "Server setup", items: [
-   ["p3c1", "Set up a server from the app, once", "built", "2026-11-08",
-    "<p>It asks for the sudo password on stdin, installs missing tools from the Linux's packages, creates the project folder, and installs a <code>visudo</code>-checked rule. <code>--access full</code> grants password-free sudo for every command; <code>--access commands</code> grants exactly what shipdeck runs. Root needs no rule.</p><p>Tested in Podman with a non-root user: a deploy without setup failed before touching the live release; guided setup worked in both access modes; the deploy then succeeded. Debian/Ubuntu and Fedora/RHEL are supported; another Linux is named and stopped. The agent installer and launch need root or full password-free sudo; a command-only rule is not enough.</p>",
-    "docs/plan.md, “Still open” · <a href=\"#p2a1\">p2a1</a> · <code>server-setup.sh</code>"],
+   ["p3c1", "Set up a server from the app, once", "dropped", "2026-11-12",
+    "<p>Removed on the owner's decision on 2026-11-12. There is no server setup at all now: no <code>shipdeck setup</code>, no <code>:setup</code>, and no <code>server-setup.sh</code>. The first connection installs the agent on its own.</p><p>Why: any SSH user may log in, root included, but the user must be able to become root without a password. That is <code>root</code>, or a user with full <code>NOPASSWD: ALL</code> sudo. Installing and updating the agent, and its file work, need root every time, so a sudo rule limited to some commands cannot work and is not supported. Shipdeck checks the access first and, when it fails, says how to grant it.</p>",
+    "<a href=\"#p2a1\">p2a1</a>"],
    ["p3c2", "Server facts in CLI and TUI", "built", "2026-11-08",
     "<p><code>shipdeck server-info</code> prints the Linux and kernel, CPU and cores, memory, the disk behind the project folder, uptime, agent version, and where common tools were found. The TUI shows the same facts in the selected deployable's <code>Server</code> section after connecting. Missing PATH is reported rather than guessed, and filesystem errors are errors.</p>",
     ""],
@@ -545,7 +561,7 @@ const PLAN = [
   { title: "nginx", items: [
    ["p4a0", "Static sites: files, no process", "built", "2026-11-08",
     "<p>A deploy can be a service, as before, or a static site. A static site has files and no process: no unit, no restart and no process logs. The release still switches <code>current</code>, and nginx serves <code>&lt;dir&gt;/current/&lt;root&gt;</code>.</p><p>Every deploy now names <code>dir</code> at the top level, and <code>static</code> takes only <code>root</code>. A monorepo app uses <code>static: {root}</code> inside its shared release. A deploy with neither target, or with both, is refused. <code>service.dir</code> and <code>static.dir</code> are refused, so there is one place for the folder. Relative paths accept <code>./</code>. The pack step stops when <code>root</code> is not in the release.</p><p>nginx config, domains and HTTPS are still the next step. This only gives static files a stable path to serve.</p>",
-    "<a href=\"../docs/feature/static-site-mode.md\">feature plan</a> · examples/static"],
+    "<a href=\"../docs/feature/config-v2.md\">config format 2</a>, “A static site” · examples/static"],
    ["p4a1", "A domain for each project", "planned", "",
     "<p>For example, <code>https://my-api.example.com</code>. nginx sends the traffic to the project's port. Each project gets one nginx config file, which you can read and extend.</p>",
     ""],
@@ -644,6 +660,12 @@ const PLAN = [
    ["p8c4", "An MCP server for AI agents", "deferred", "",
     "<p>MCP is JSON-RPC too. So AI agents could use shipdeck through the same kind of messages as the apps.</p>",
     ""],
+   ["p8c5", "Run only some steps, or skip some", "deferred", "",
+    "<p>For one run, pick the deploy steps: <code>--only</code> or <code>--skip</code> on the CLI and in CI, tick boxes in the TUI, and later the same list in the desktop app and the web dashboard. The config does not change.</p><p>The engine checks every choice, so the front ends can't disagree. <code>preflight</code> always runs, <code>upload</code> needs <code>build</code>, and <code>--skip switch</code> stages a release without making it live. The release record lists the skipped steps.</p>",
+    "<a href=\"feature/step-selection.md\">the plan</a>"],
+   ["p8c6", "A secure file for server logins", "deferred", "",
+    "<p>shipdeck's own file that holds every server's host, user and key or password, locked and never shared. Today a deploy file can name variables instead (<code>${SHOP_PROD_HOST}</code>), set by the shell or <code>.env</code>; this would replace that for people who want one safe place.</p><p>The owner's idea, 2026-11-11. Nothing is designed yet.</p>",
+    "<a href=\"../docs/feature/config-v2.md#server-details-outside-the-file\">server details outside the file</a>"],
   ]},
  ]},
 

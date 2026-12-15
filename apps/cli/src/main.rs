@@ -11,53 +11,65 @@ use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use tokio::sync::mpsc::unbounded_channel;
 
-use shipdeck_engine::config::{self, Discovery, Manager};
+use shipdeck_engine::config::{self, Env, ManagerKind, ServerInputs};
 use shipdeck_engine::init::Preset;
-use shipdeck_engine::ssh::Login;
-use shipdeck_protocol::message::{DeployableInfo, Problem};
+use shipdeck_protocol::message::DeployableInfo;
 
 use console::{Choices, Console};
-use shipdeck_protocol::message::common::{Login as ProtocolLogin, OnFailure};
-use shipdeck_protocol::message::request::SetupAccess;
+use naming::{Where, fail, problems, resolve_name, resolve_names};
+use shipdeck_protocol::message::common::OnFailure;
 
 mod console;
 mod engine;
 mod init;
+mod login;
 mod man;
+mod naming;
+mod target;
+
+use login::{LoginArgs, gitshell, login, wire};
+use target::Target;
 
 #[cfg(target_env = "musl")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
-/// The password, for runs where `--password` would land in a log.
-const PASSWORD_ENV: &str = "SHIPDECK_PASSWORD";
-/// A private key's text, such as a CI secret, kept out of `ps` and logs.
-const KEY_ENV: &str = "SHIPDECK_SSH_KEY";
 
 #[derive(Parser)]
 #[command(
     name = "shipdeck",
     version,
     about = "Build locally, deploy over SSH as a systemd service or PM2 app, roll back any release.",
-    after_help = "Each folder under DEPLOY_ROOT with a shipdeck.yaml is one deployable.\n\
-                  Login, first found: --key, --key-text, --password, SHIPDECK_SSH_KEY,\n\
+    after_help = "shipdeck reads the root file, shipdeck.yaml or .shipdeck, in the project folder;\n\
+                  -C moves that folder and -c names another root file. A deploy is one file:\n\
+                  names come from the root file, and a .yaml or .yml argument is a deploy file.\n\
+                  Login, first found: --passwordless, --key-file, --key-text, --password, SHIPDECK_SSH_KEY,\n\
                   SHIPDECK_PASSWORD; else the host's ~/.ssh/config key, then the TUI asks\n\
                   for the password. SHIPDECK_KEY_PASSPHRASE unlocks an encrypted key.\n\
+                  Server, for one deploy: -H/--host, -P/--port, -U/--user, else SHIPDECK_SSH_HOST,\n\
+                  SHIPDECK_SSH_PORT, SHIPDECK_SSH_USER, else the file; `${NAME}` in server.ssh reads a variable.\n\
+                  .env in the project folder (or -E <file>) fills `${NAME}` and the SHIPDECK_* variables above.\n\
                   deploy, rollback and releases run without the TUI and ask nothing.\n\
-                  init creates a deployable folder; it asks for what its flags leave out.\n\
+                  init writes a root file and a deploy file; it asks for what its flags leave out.\n\
                   man is the full manual: `shipdeck man index`, `man configs`, `man details <KEY>...`.",
-    args_conflicts_with_subcommands = true,
     subcommand_negates_reqs = true
 )]
 struct Cli {
-    /// Folder whose subfolders each hold a shipdeck.yaml
-    #[arg(value_name = "DEPLOY_ROOT", required_unless_present = "schema")]
-    root: Option<PathBuf>,
+    /// Run as if started in this folder; every relative path on the command line starts there
+    #[arg(short = 'C', long, value_name = "DIR", global = true)]
+    cwd: Option<PathBuf>,
+
+    /// The root file to read, instead of shipdeck.yaml or .shipdeck in the project folder
+    #[arg(short = 'c', long, value_name = "FILE", global = true)]
+    config: Option<PathBuf>,
+
+    /// Read this env file instead of .env in the project folder; its values never reach your commands
+    #[arg(short = 'E', long, value_name = "FILE", global = true)]
+    env_file: Option<PathBuf>,
 
     #[command(flatten)]
     login: LoginArgs,
 
-    /// Print the JSON Schema of shipdeck.yaml, for editor completion
+    /// Print the JSON Schema of the root and deploy files, for editor completion
     #[arg(long)]
     schema: bool,
 
@@ -65,58 +77,30 @@ struct Cli {
     command: Option<Command>,
 }
 
-#[derive(Args, Clone)]
-struct LoginArgs {
-    /// Log in with this private key file
-    #[arg(long, value_name = "PATH", conflicts_with_all = ["password", "key_text"])]
-    key: Option<PathBuf>,
-
-    /// Log in with this private key's text (it shows in `ps`; `SHIPDECK_SSH_KEY` does not)
-    #[arg(long, value_name = "TEXT", conflicts_with = "password")]
-    key_text: Option<String>,
-
-    /// Log in with this password (it lands in your shell history; `SHIPDECK_PASSWORD` does not)
-    #[arg(long, value_name = "PASSWORD")]
-    password: Option<String>,
-
-    /// Run server commands without the login shell's startup files (~/.bashrc, ~/.zshrc, ...), on every server
-    #[arg(long)]
-    no_shell_env: bool,
-
-    /// Run local commands with this sh.exe instead of the one Git for Windows has
-    #[cfg(windows)]
-    #[arg(long, value_name = "PATH", env = "SHIPDECK_GITSHELL_PATH")]
-    gitshell_path: Option<PathBuf>,
-}
-
 #[derive(Subcommand)]
 enum Command {
-    /// Create a deployable folder with a shipdeck.yaml from a preset; asks for what the flags leave out
+    /// Write a root file and a deploy file from a preset; asks for what the flags leave out
     Init(InitArgs),
     /// Run as the engine: it answers the app on stdin and stdout, one message per line
     Engine,
     #[command(flatten)]
     Server(ServerCommand),
-    /// The manual, for people and coding agents: `man index` (topics), `man configs` (shipdeck.yaml), `man details <KEY>...`
+    /// The manual, for people and coding agents: `man index` (topics), `man configs`, `man details <KEY>...`
     Man(man::ManArgs),
 }
 
 /// The commands that log in to a server.
 #[derive(Subcommand)]
 enum ServerCommand {
-    /// Build and deploy one or more deployables, one after another, without the TUI
+    /// Build and deploy one or more deploys, one after another, without the TUI
     Deploy {
-        /// Folder whose subfolders each hold a shipdeck.yaml
-        #[arg(value_name = "DEPLOY_ROOT")]
-        root: PathBuf,
+        /// Deploys to deploy: names from the root file, or .yaml/.yml files. The first failure stops the rest
+        #[arg(value_name = "DEPLOY")]
+        names: Vec<Target>,
 
-        /// Deployables to deploy, by folder name or `name`; the first failure stops the rest
-        #[arg(value_name = "NAME", required = true)]
-        names: Vec<String>,
-
-        /// What to do when the new release fails after the switch; overrides `pipeline.failed.rollback`
-        #[arg(long, value_enum, default_value_t = OnFailureArg::Rollback)]
-        on_failure: OnFailureArg,
+        /// What to do when the new release fails after the switch; without it, `release.steps.rollback.mode` decides
+        #[arg(long, value_enum)]
+        on_failure: Option<OnFailureArg>,
 
         /// Deploy even when nothing changed since the live release; without it, such a deploy stops with exit code 6
         #[arg(long)]
@@ -125,55 +109,41 @@ enum ServerCommand {
         #[command(flatten)]
         ssh: SshArgs,
     },
-    /// Switch a deployable to a release already on the server, without the TUI
+    /// Switch a deploy to a release already on the server, without the TUI
     Rollback {
-        /// Folder whose subfolders each hold a shipdeck.yaml
-        #[arg(value_name = "DEPLOY_ROOT")]
-        root: PathBuf,
-
-        /// The deployable, by folder name or `name`
-        #[arg(value_name = "NAME")]
-        name: String,
+        /// The deploy: a name from the root file, or a .yaml/.yml file
+        #[arg(value_name = "DEPLOY")]
+        name: Target,
 
         /// The release id to make live, as `shipdeck releases` lists it
-        #[arg(long, value_name = "RELEASE")]
-        to: String,
+        #[arg(value_name = "RELEASE")]
+        release: String,
 
         #[command(flatten)]
         ssh: SshArgs,
     },
     /// List the releases on the server, newest first
     Releases {
-        /// Folder whose subfolders each hold a shipdeck.yaml
-        #[arg(value_name = "DEPLOY_ROOT")]
-        root: PathBuf,
-
-        /// The deployable, by folder name or `name`
-        #[arg(value_name = "NAME")]
-        name: String,
+        /// The deploy: a name from the root file, or a .yaml/.yml file
+        #[arg(value_name = "DEPLOY")]
+        name: Option<Target>,
 
         #[command(flatten)]
         ssh: SshArgs,
     },
     /// Show Linux, CPU, memory, disk, uptime, and installed tools on a server
     ServerInfo {
-        /// Folder whose subfolders each hold a shipdeck.yaml
-        #[arg(value_name = "DEPLOY_ROOT")]
-        root: PathBuf,
-        /// The deployable, by folder name or `name`
-        #[arg(value_name = "NAME")]
-        name: String,
+        /// The deploy: a name from the root file, or a .yaml/.yml file
+        #[arg(value_name = "DEPLOY")]
+        name: Option<Target>,
         #[command(flatten)]
         ssh: SshArgs,
     },
     /// Show what an interrupted operation left, and clean it up with --cleanup
     Work {
-        /// Folder whose subfolders each hold a shipdeck.yaml
-        #[arg(value_name = "DEPLOY_ROOT")]
-        root: PathBuf,
-        /// The deployable, by folder name or `name`
-        #[arg(value_name = "NAME")]
-        name: String,
+        /// The deploy: a name from the root file, or a .yaml/.yml file
+        #[arg(value_name = "DEPLOY")]
+        name: Option<Target>,
         /// Remove the unfinished files this command lists; this flag is the approval
         #[arg(long)]
         cleanup: bool,
@@ -182,12 +152,9 @@ enum ServerCommand {
     },
     /// Print the events saved on the server, oldest first
     Events {
-        /// Folder whose subfolders each hold a shipdeck.yaml
-        #[arg(value_name = "DEPLOY_ROOT")]
-        root: PathBuf,
-        /// The deployable, by folder name or `name`
-        #[arg(value_name = "NAME")]
-        name: String,
+        /// The deploy: a name from the root file, or a .yaml/.yml file
+        #[arg(value_name = "DEPLOY")]
+        name: Option<Target>,
         /// Only events with a larger sequence number
         #[arg(long, default_value_t = 0)]
         after: i64,
@@ -197,32 +164,29 @@ enum ServerCommand {
         #[command(flatten)]
         ssh: SshArgs,
     },
-    /// Prepare a server once: packages, the project folder, and sudo access
-    Setup {
-        /// Folder whose subfolders each hold a shipdeck.yaml
-        #[arg(value_name = "DEPLOY_ROOT")]
-        root: PathBuf,
-        /// The deployable, by folder name or `name`
-        #[arg(value_name = "NAME")]
-        name: String,
-        /// Password-free sudo for every command, or only the ones shipdeck runs
-        #[arg(long, value_enum)]
-        access: Option<AccessArg>,
-        /// The sudo password for this run; `SHIPDECK_SUDO_PASSWORD` keeps it out of history
-        #[arg(long, value_name = "PASSWORD")]
-        sudo_password: Option<String>,
-        #[command(flatten)]
-        ssh: SshArgs,
+    /// Print every path the next release will hold; never connects to the server
+    Tree {
+        /// The deploy: a name from the root file, or a .yaml/.yml file
+        #[arg(value_name = "DEPLOY")]
+        name: Option<Target>,
+        /// Only one app's folder
+        #[arg(long, value_name = "APP")]
+        app: Option<String>,
+        /// Fold folders deeper than this into `name/ (<count> files)`
+        #[arg(long, value_name = "N")]
+        depth: Option<usize>,
+        /// Run the build steps first, so build output is there
+        #[arg(long)]
+        build: bool,
+        /// One object per path: path, kind, from, local, mode, size
+        #[arg(long)]
+        json: bool,
     },
 }
 
 #[derive(Args)]
 struct InitArgs {
-    /// Folder whose subfolders each hold a shipdeck.yaml
-    #[arg(value_name = "DEPLOY_ROOT")]
-    root: PathBuf,
-
-    /// The new folder's name, also the service's name, such as my-api
+    /// The deploy's name, also its process name; such as my-api
     #[arg(value_name = "NAME")]
     name: Option<String>,
 
@@ -245,24 +209,6 @@ struct InitArgs {
     /// Your source folder [default: the current folder]
     #[arg(long, value_name = "PATH")]
     project: Option<PathBuf>,
-}
-
-/// `--access`, as the flag parser knows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum AccessArg {
-    /// Password-free sudo for every command
-    Full,
-    /// Password-free sudo for exactly the commands shipdeck runs
-    Commands,
-}
-
-impl From<AccessArg> for SetupAccess {
-    fn from(arg: AccessArg) -> Self {
-        match arg {
-            AccessArg::Full => SetupAccess::Full,
-            AccessArg::Commands => SetupAccess::Commands,
-        }
-    }
 }
 
 /// `--on-failure`, as the flag parser knows it.
@@ -298,11 +244,11 @@ enum ManagerArg {
     Pm2,
 }
 
-impl From<ManagerArg> for Manager {
+impl From<ManagerArg> for ManagerKind {
     fn from(arg: ManagerArg) -> Self {
         match arg {
-            ManagerArg::Systemd => Manager::Systemd,
-            ManagerArg::Pm2 => Manager::Pm2,
+            ManagerArg::Systemd => ManagerKind::Systemd,
+            ManagerArg::Pm2 => ManagerKind::Pm2,
         }
     }
 }
@@ -335,53 +281,63 @@ async fn main() -> Result<ExitCode> {
         }
         Some(Command::Server(command)) => command,
         None => {
-            let root = cli
-                .root
-                .expect("clap requires DEPLOY_ROOT without --schema or a command");
-            return run_tui(root, cli.login).await;
+            let root = folder(cli.cwd.as_deref())?;
+            let env = Env::load(&root, cli.env_file.as_deref())?;
+            return run_tui(&root, cli.config, cli.env_file, cli.login, env).await;
         }
     };
-
-    let (root, ssh) = match &command {
-        ServerCommand::Deploy { root, ssh, .. }
-        | ServerCommand::Rollback { root, ssh, .. }
-        | ServerCommand::Releases { root, ssh, .. }
-        | ServerCommand::ServerInfo { root, ssh, .. }
-        | ServerCommand::Work { root, ssh, .. }
-        | ServerCommand::Events { root, ssh, .. }
-        | ServerCommand::Setup { root, ssh, .. } => (root.as_path(), ssh),
-    };
+    // `-C` applies first, as in `git -C`: every relative path starts there.
+    let root = folder(cli.cwd.as_deref())?;
+    let env = Env::load(&root, cli.env_file.as_deref())?;
+    let config = cli.config.map(|file| root.join(file));
+    let deploy_files: Vec<PathBuf> = targets(&command).map(|target| root.join(target)).collect();
+    if let ServerCommand::Tree {
+        name,
+        app,
+        depth,
+        build,
+        json,
+    } = &command
+    {
+        return run_tree(
+            &root,
+            config.as_deref(),
+            &ServerInputs::from_env(env),
+            name.as_ref(),
+            app.as_deref(),
+            *depth,
+            *build,
+            *json,
+        )
+        .await;
+    }
+    let ssh = ssh_args(&command);
     let shell_env = !ssh.login.no_shell_env;
     let gitshell = gitshell(&ssh.login);
-    let login = login(ssh.login.clone())?;
-    // The engine reports the same problems; checking here keeps the caret
-    // block, the colours and the exact output scripts have seen until now.
-    let Some(_) = discover(root)? else {
-        return Ok(ExitCode::FAILURE);
-    };
+    let login = login(ssh.login.clone(), &env)?;
     let engine = engine::Engine::start(gitshell.as_deref()).await?;
-    let workspace = engine.open(root, &wire(&login), !shell_env).await?;
+    let workspace = engine
+        .open(engine::Opening {
+            root: &root,
+            login: &wire(&login),
+            no_shell_env: !shell_env,
+            config: config.as_deref(),
+            deploy_files: &deploy_files,
+            env_file: cli.env_file.as_deref(),
+            ssh: ssh.login.ssh(),
+            run: names(&command),
+        })
+        .await?;
     if !workspace.problems.is_empty() {
         return Ok(problems(&workspace.problems));
     }
-    let setup = match &command {
-        ServerCommand::Setup {
-            access,
-            sudo_password,
-            ..
-        } => Some((
-            setup_access(*access)?,
-            setup_password(sudo_password.clone())?,
-        )),
-        _ => None,
-    };
     let (on_failure, allow_unchanged) = match &command {
         ServerCommand::Deploy {
             on_failure,
             allow_unchanged,
             ..
-        } => (OnFailure::from(*on_failure), *allow_unchanged),
-        _ => (OnFailure::Rollback, false),
+        } => (on_failure.map(OnFailure::from), *allow_unchanged),
+        _ => (None, false),
     };
     let (connection, mut child) = engine.into_parts();
     let mut console = Console::new(
@@ -392,10 +348,88 @@ async fn main() -> Result<ExitCode> {
             on_failure,
         },
     );
-    let code = run_command(&mut console, command, &workspace.deployables, setup).await;
+    let (names, root_file) = (workspace.deployables, root_file(&root, config.as_deref()));
+    let where_ = Where {
+        root: &root,
+        root_file: &root_file,
+    };
+    let code = run_command(&mut console, command, &names, &where_).await;
     console.close().await;
     let _ = child.wait().await;
     Ok(code)
+}
+
+/// The root file a run reads, for a message that names it.
+fn root_file(root: &Path, config: Option<&Path>) -> PathBuf {
+    if let Some(file) = config {
+        return file.to_path_buf();
+    }
+    config::ROOT_NAMES
+        .iter()
+        .map(|name| root.join(name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| root.join(config::ROOT_NAMES[0]))
+}
+
+/// The project folder: `-C`, or the folder shipdeck was started in.
+///
+/// # Errors
+/// Returns an error when `-C` names a folder that is not there.
+fn folder(cwd: Option<&Path>) -> Result<PathBuf> {
+    let root = match cwd {
+        Some(dir) => dir.to_path_buf(),
+        None => std::env::current_dir().context("reading the current folder")?,
+    };
+    if !root.is_dir() {
+        bail!("{} is not a folder", root.display());
+    }
+    // Every path this run names starts from here, and every error shows a
+    // full path, so the folder is made absolute once and used as it is.
+    std::path::absolute(&root).with_context(|| format!("reading {}", root.display()))
+}
+
+/// The deploys a command names, in order.
+fn named(command: &ServerCommand) -> Vec<Target> {
+    match command {
+        ServerCommand::Deploy { names, .. } => names.clone(),
+        ServerCommand::Rollback { name, .. } => vec![name.clone()],
+        ServerCommand::Releases { name, .. }
+        | ServerCommand::ServerInfo { name, .. }
+        | ServerCommand::Work { name, .. }
+        | ServerCommand::Events { name, .. }
+        | ServerCommand::Tree { name, .. } => name.iter().cloned().collect(),
+    }
+}
+
+/// The deploy files a command names, in order.
+fn targets(command: &ServerCommand) -> impl Iterator<Item = PathBuf> {
+    named(command)
+        .into_iter()
+        .filter_map(|target| target.file().map(Path::to_path_buf))
+}
+
+/// The root file's deploys a command names, in order.
+fn names(command: &ServerCommand) -> Vec<String> {
+    named(command)
+        .into_iter()
+        .filter_map(|target| match target {
+            Target::Name(name) => Some(name),
+            Target::File(_) => None,
+        })
+        .collect()
+}
+
+/// The SSH flags of a command.
+fn ssh_args(command: &ServerCommand) -> &SshArgs {
+    match command {
+        ServerCommand::Deploy { ssh, .. }
+        | ServerCommand::Rollback { ssh, .. }
+        | ServerCommand::Releases { ssh, .. }
+        | ServerCommand::ServerInfo { ssh, .. }
+        | ServerCommand::Work { ssh, .. }
+        | ServerCommand::Events { ssh, .. } => ssh,
+        ServerCommand::Tree { .. } => unreachable!("tree runs without the server"),
+    }
 }
 
 /// Runs the one command that was chosen.
@@ -403,108 +437,55 @@ async fn run_command(
     console: &mut Console,
     command: ServerCommand,
     projects: &[DeployableInfo],
-    setup: Option<(SetupAccess, Option<String>)>,
+    where_: &Where<'_>,
 ) -> ExitCode {
     match command {
-        ServerCommand::Deploy { names, .. } => console.deploy(projects, &names).await,
-        ServerCommand::Rollback { name, to, .. } => console.rollback(projects, &name, to).await,
-        ServerCommand::Releases { name, .. } => console.releases(projects, &name).await,
-        ServerCommand::ServerInfo { name, .. } => console.server_info(projects, &name).await,
-        ServerCommand::Work { name, cleanup, .. } => console.work(projects, &name, cleanup).await,
+        ServerCommand::Deploy { names, .. } => {
+            let names = match resolve_names(projects, where_, &names) {
+                Ok(names) => names,
+                Err(err) => return fail(&err),
+            };
+            console.deploy(projects, &names).await
+        }
+        ServerCommand::Rollback { name, release, .. } => {
+            let name = match resolve_name(projects, where_, Some(&name)) {
+                Ok(name) => name,
+                Err(err) => return fail(&err),
+            };
+            console.rollback(projects, &name, release).await
+        }
+        ServerCommand::Releases { name, .. } => {
+            let name = match resolve_name(projects, where_, name.as_ref()) {
+                Ok(name) => name,
+                Err(err) => return fail(&err),
+            };
+            console.releases(projects, &name).await
+        }
+        ServerCommand::ServerInfo { name, .. } => {
+            let name = match resolve_name(projects, where_, name.as_ref()) {
+                Ok(name) => name,
+                Err(err) => return fail(&err),
+            };
+            console.server_info(projects, &name).await
+        }
+        ServerCommand::Work { name, cleanup, .. } => {
+            let name = match resolve_name(projects, where_, name.as_ref()) {
+                Ok(name) => name,
+                Err(err) => return fail(&err),
+            };
+            console.work(projects, &name, cleanup).await
+        }
         ServerCommand::Events {
             name, after, limit, ..
-        } => console.events(projects, &name, after, limit).await,
-        ServerCommand::Setup { name, .. } => {
-            let Some((access, password)) = setup else {
-                unreachable!("setup answers were read above");
+        } => {
+            let name = match resolve_name(projects, where_, name.as_ref()) {
+                Ok(name) => name,
+                Err(err) => return fail(&err),
             };
-            console.setup(projects, &name, access, password).await
+            console.events(projects, &name, after, limit).await
         }
+        ServerCommand::Tree { .. } => unreachable!("tree runs without the engine"),
     }
-}
-
-/// `--access`, or the question when there is someone to ask.
-fn setup_access(given: Option<AccessArg>) -> Result<SetupAccess> {
-    if let Some(given) = given {
-        return Ok(given.into());
-    }
-    if !init::can_ask() {
-        return Ok(SetupAccess::Commands);
-    }
-    let chosen = inquire::Select::new(
-        "Sudo access:",
-        vec![
-            "Commands only (password-free sudo for what shipdeck runs)",
-            "Full sudo (password-free sudo for every command)",
-        ],
-    )
-    .prompt()
-    .map_err(|err| anyhow::anyhow!("no access chosen: {err}"))?;
-    Ok(if chosen.starts_with("Full") {
-        SetupAccess::Full
-    } else {
-        SetupAccess::Commands
-    })
-}
-
-/// `--sudo-password`, `SHIPDECK_SUDO_PASSWORD`, or the hidden question.
-fn setup_password(given: Option<String>) -> Result<Option<String>> {
-    if given.is_some() {
-        return Ok(given);
-    }
-    if let Some(password) = std::env::var("SHIPDECK_SUDO_PASSWORD")
-        .ok()
-        .filter(|password| !password.is_empty())
-    {
-        return Ok(Some(password));
-    }
-    if !init::can_ask() {
-        return Ok(None);
-    }
-    let password = inquire::Password::new("Sudo password (blank when sudo needs none):")
-        .without_confirmation()
-        .prompt()
-        .map_err(|err| anyhow::anyhow!("no sudo password entered: {err}"))?;
-    Ok((!password.is_empty()).then_some(password))
-}
-
-/// The login as the protocol carries it: the same four ways in.
-fn wire(login: &Login) -> ProtocolLogin {
-    match login {
-        Login::Key(path) => ProtocolLogin::Key {
-            path: path.display().to_string(),
-        },
-        Login::KeyText(text) => ProtocolLogin::KeyText { text: text.clone() },
-        Login::Password(password) => ProtocolLogin::Password {
-            password: password.clone(),
-        },
-        Login::Auto => ProtocolLogin::Auto,
-    }
-}
-
-/// The shell the engine runs local commands in, when the flag names one.
-fn gitshell(args: &LoginArgs) -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        args.gitshell_path.clone()
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = args;
-        None
-    }
-}
-
-/// What the engine found in a file this program let through: say where, and
-/// stop. Every project in the folder is refused, as the check above does.
-fn problems(found: &[Problem]) -> ExitCode {
-    for problem in found {
-        eprintln!(
-            "{}:{}:{}: {}",
-            problem.file, problem.line, problem.column, problem.message
-        );
-    }
-    ExitCode::FAILURE
 }
 
 /// The flags. With no terminal to ask in, `init` needs on the command line
@@ -522,8 +503,9 @@ fn flags() -> clap::Command {
 
 /// `init` logs in nowhere: it only writes files.
 fn run_init(args: InitArgs) -> Result<ExitCode> {
+    let root = std::env::current_dir().context("reading the current folder")?;
     let given = init::Given {
-        root: args.root,
+        root,
         name: args.name,
         preset: args.preset,
         manager: args.manager.map(Into::into),
@@ -534,27 +516,51 @@ fn run_init(args: InitArgs) -> Result<ExitCode> {
     init::run(given)
 }
 
-async fn run_tui(root: PathBuf, args: LoginArgs) -> Result<ExitCode> {
-    let login = login(args.clone())?;
-    // The CLI reads every file for its own error report; the engine answers
-    // with the projects the TUI then follows.
-    if discover(&root)?.is_none() {
-        return Ok(ExitCode::FAILURE);
-    }
+async fn run_tui(
+    root: &Path,
+    config: Option<PathBuf>,
+    env_file: Option<PathBuf>,
+    args: LoginArgs,
+    env: Env,
+) -> Result<ExitCode> {
+    let login = login(args.clone(), &env)?;
     let engine = engine::Engine::start(gitshell(&args).as_deref()).await?;
     let workspace = engine
-        .open(&root, &wire(&login), !args.no_shell_env)
+        .open(engine::Opening {
+            root,
+            login: &wire(&login),
+            no_shell_env: !args.no_shell_env,
+            config: config.as_deref(),
+            deploy_files: &[],
+            env_file: env_file.as_deref(),
+            ssh: args.ssh(),
+            run: Vec::new(),
+        })
         .await?;
-    let mut deployables = Vec::with_capacity(workspace.deployables.len());
-    for info in &workspace.deployables {
-        let folder = PathBuf::from(&info.folder);
-        let Ok(found) = shipdeck_engine::config::Deployable::load(&folder) else {
-            bail!(
-                "{}: its shipdeck.yaml cannot be read any more",
-                folder.display()
-            );
-        };
-        deployables.push(found);
+    if !workspace.problems.is_empty() {
+        return Ok(problems(&workspace.problems));
+    }
+    let (deployables, failures) = config::open_all(
+        root,
+        config.as_deref(),
+        &[],
+        &ServerInputs::new(env, args.ssh(), Vec::new()),
+    );
+    if let Some(found) = failures.first() {
+        let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+        eprint!(
+            "{}",
+            config::render(
+                std::slice::from_ref(found),
+                root,
+                color,
+                "shipdeck did not start"
+            )
+        );
+        return Ok(ExitCode::FAILURE);
+    }
+    if deployables.is_empty() {
+        bail!("there is no deploy to show");
     }
     let (connection, mut child) = engine.into_parts();
     let handle = connection.handle();
@@ -569,17 +575,7 @@ async fn run_tui(root: PathBuf, args: LoginArgs) -> Result<ExitCode> {
             fetched: fetched_tx.clone(),
         },
     );
-    let app = shipdeck_tui::App::new(
-        root,
-        Discovery {
-            deployables,
-            monorepos: Vec::new(),
-            problems: Vec::new(),
-        },
-        login,
-        handle,
-        fetched_tx,
-    );
+    let app = shipdeck_tui::App::new(root.to_path_buf(), deployables, login, handle, fetched_tx);
     shipdeck_tui::run(
         app,
         shipdeck_tui::Inbox {
@@ -593,59 +589,107 @@ async fn run_tui(root: PathBuf, args: LoginArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn login(args: LoginArgs) -> Result<Login> {
-    if let Some(key) = args.key {
-        let key = expand_home(key);
-        if !key.is_file() {
-            bail!("the key file {} does not exist", key.display());
-        }
-        return Ok(Login::Key(key));
-    }
-    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    if let Some(text) = args.key_text {
-        return Ok(Login::KeyText(text));
-    }
-    if let Some(password) = args.password {
-        return Ok(Login::Password(password));
-    }
-    if let Some(text) = env(KEY_ENV) {
-        return Ok(Login::KeyText(text));
-    }
-    Ok(match env(PASSWORD_ENV) {
-        Some(password) => Login::Password(password),
-        None => Login::Auto,
+/// Prints the release tree; never connects to the server.
+#[allow(clippy::too_many_arguments)]
+async fn run_tree(
+    root: &Path,
+    config: Option<&Path>,
+    inputs: &ServerInputs,
+    name: Option<&Target>,
+    app: Option<&str>,
+    depth: Option<usize>,
+    build: bool,
+    json: bool,
+) -> Result<ExitCode> {
+    let deployment = tree_deploy(root, config, inputs, name)?;
+    let options = shipdeck_engine::tree::Options {
+        app: app.map(str::to_string),
+        depth,
+        build,
+        json,
+    };
+    let outcome = shipdeck_engine::tree::run(&deployment, &options).await?;
+    print!("{}", outcome.text);
+    Ok(if outcome.missing.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     })
 }
 
-/// Every deployable under `root`, or `None` once every problem in every
-/// file is printed: nothing runs from a config shipdeck cannot fully read.
-fn discover(root: &Path) -> Result<Option<Discovery>> {
-    if !root.is_dir() {
-        bail!("{} is not a folder", root.display());
+/// The deploy `tree` reads: the file it names, the root file's deploy, or the
+/// only deploy the root file lists.
+fn tree_deploy(
+    root: &Path,
+    config: Option<&Path>,
+    inputs: &ServerInputs,
+    target: Option<&Target>,
+) -> Result<config::Deployment> {
+    let rendered = |found: &config::FileProblems| {
+        let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+        anyhow::anyhow!(
+            "{}",
+            config::render(
+                std::slice::from_ref(found),
+                root,
+                color,
+                "shipdeck did not start"
+            )
+        )
+    };
+    // `tree` shows one deploy, so a `SHIPDECK_SSH_*` variable applies to it.
+    let details = inputs
+        .details(
+            inputs
+                .single(1)
+                .map_err(|message| anyhow::anyhow!(message))?,
+        )
+        .for_tree();
+    if let Some(file @ Target::File(_)) = target {
+        let Target::File(path) = file.resolved(root) else {
+            unreachable!("a deploy file was named");
+        };
+        return config::load_deploy(root, &path, None, details).map_err(|found| rendered(&found));
     }
-    let discovery = config::discover(root)
-        .with_context(|| format!("looking for deployables in {}", root.display()))?;
-    if discovery.problems.is_empty() {
-        return Ok(Some(discovery));
+    let root_file = config::Root::read_for_tree(root, config).map_err(|found| rendered(&found))?;
+    let name = match target {
+        Some(Target::Name(name)) => name.as_str(),
+        Some(Target::File(_)) => unreachable!("a deploy file was read above"),
+        None => match root_file.deploys.keys().collect::<Vec<_>>().as_slice() {
+            [one] => one.as_str(),
+            many => {
+                bail!(
+                    "name the deploy: {}",
+                    many.iter()
+                        .map(|name| name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        },
+    };
+    if !root_file.deploys.contains_key(name) {
+        bail!(
+            "{} has no deploy named {name}; it lists {}. A deploy file's name ends in .yaml or .yml",
+            root_file.file.display(),
+            listed(root_file.deploys.keys())
+        );
     }
-    let base = std::env::current_dir().unwrap_or_default();
-    let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    eprint!(
-        "{}",
-        config::render(&discovery.problems, &base, color, "shipdeck did not start")
-    );
-    Ok(None)
+    root_file
+        .deployment(name, details)
+        .map_err(|found| rendered(&found))
 }
 
-/// `~/.ssh/id_ed25519` → `/home/me/.ssh/id_ed25519`; zsh expands `~` only
-/// at the start of a word, not after `--key=`.
-fn expand_home(path: PathBuf) -> PathBuf {
-    match (path.strip_prefix("~"), std::env::home_dir()) {
-        (Ok(rest), Some(home)) => home.join(rest),
-        _ => path,
+/// The names a message lists, or a word for none.
+fn listed<'a>(names: impl Iterator<Item = &'a String>) -> String {
+    let names: Vec<&str> = names.map(String::as_str).collect();
+    if names.is_empty() {
+        "no deploys".into()
+    } else {
+        names.join(", ")
     }
 }
 
 #[cfg(test)]
-#[path = "main_test.rs"]
+#[path = "main_tests.rs"]
 mod tests;

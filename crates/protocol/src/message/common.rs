@@ -16,6 +16,8 @@ pub enum Login {
     KeyText { text: String },
     /// A password given up front, so nothing is asked.
     Password { password: String },
+    /// No password or key, for a server that allows it.
+    Passwordless,
 }
 
 /// What to do when a release fails after it went live.
@@ -128,11 +130,11 @@ pub enum Outcome {
 /// One project in the workspace, as `workspace/open` reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DeployableInfo {
-    /// The folder's name; what every other message calls the project.
+    /// The deploy's name, from the root file or the deploy file.
     pub slug: String,
-    /// The `name` from `shipdeck.yaml`.
+    /// The `name` of the deploy file.
     pub name: String,
-    /// `ssh.host` from `shipdeck.yaml`: an alias or an address.
+    /// `ssh.host`: an alias or an address.
     pub host: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
@@ -142,9 +144,20 @@ pub struct DeployableInfo {
     /// `dir`: where the project lives on the server.
     #[serde(default)]
     pub dir: String,
-    /// The project's folder on this PC, where its `shipdeck.yaml` is.
+    /// The deploy file on this PC, or the root file an inline deploy lives in.
     #[serde(default)]
     pub folder: String,
+    /// The app names, in the order they run.
+    #[serde(default)]
+    pub apps: Vec<String>,
+    /// Where a server detail came from when it is not the file, such as
+    /// `host from --host`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ssh_from: Vec<String>,
+    /// Why the deploy cannot run, such as a variable that is not set. It is
+    /// listed, and no request for it works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
 }
 
 /// SSH's own port, for a project that does not say.
@@ -152,10 +165,10 @@ fn port() -> u16 {
     22
 }
 
-/// One mistake in a `shipdeck.yaml`, at its line and column.
+/// One mistake in a config file, at its line and column.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Problem {
-    /// The `shipdeck.yaml` path, as it was opened.
+    /// The config file's path, as it was opened.
     pub file: String,
     pub line: u32,
     pub column: u32,

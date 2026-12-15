@@ -14,7 +14,7 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::oneshot;
 
 /// The longest log line kept.
-const MAX_LINE: usize = 8 * 1024;
+pub(crate) const MAX_LINE: usize = 8 * 1024;
 
 /// The followed logs of one agent connection.
 #[derive(Clone, Default)]
@@ -37,12 +37,13 @@ impl Logs {
     pub(crate) fn follow(
         &self,
         connection: &Handle,
+        login_env: &crate::login_env::LoginEnv,
         request: &AgentLogsFollow,
     ) -> Result<AgentLogsView> {
         if !(1..=1000).contains(&request.lines) {
             bail!("log lines must be between 1 and 1000");
         }
-        let command = command(request)?;
+        let command = command(login_env, request)?;
         let (stop, stopped) = oneshot::channel();
         let view = {
             let mut inner = self.lock();
@@ -78,7 +79,10 @@ impl Logs {
 }
 
 /// The command that prints the service's log, then follows it.
-fn command(request: &AgentLogsFollow) -> Result<tokio::process::Command> {
+fn command(
+    login_env: &crate::login_env::LoginEnv,
+    request: &AgentLogsFollow,
+) -> Result<tokio::process::Command> {
     let service = &request.service;
     if !crate::service::safe_service(&service.service) {
         bail!("invalid service name");
@@ -92,27 +96,31 @@ fn command(request: &AgentLogsFollow) -> Result<tokio::process::Command> {
                 command.args(["-n", "journalctl"]);
                 command
             };
-            command
-                .arg("-u")
-                .arg(&service.service)
-                .args(["-f", "-n"])
-                .arg(request.lines.to_string())
-                .arg("--no-pager");
+            command.arg("-u").arg(&service.service);
+            if request.follow {
+                command.args(["-f", "-n"]);
+            } else {
+                command.arg("-n");
+            }
+            command.arg(request.lines.to_string()).arg("--no-pager");
             command
         }
         AgentManager::Pm2 => {
             if service.user.is_empty() {
                 bail!("the request has no execution user for PM2");
             }
-            let login = crate::identity::resolve(&service.user)?;
+            let login = crate::identity::resolve(login_env, &service.user)?;
             let program = login.pm2.clone().unwrap_or_else(|| "pm2".to_string());
             let lines = request.lines.to_string();
-            let std_command = crate::identity::command(
+            let mut std_command = crate::identity::command(
                 &login,
                 &program,
                 &["logs", &service.service, "--raw", "--lines", &lines],
                 &std::collections::BTreeMap::new(),
-            );
+            )?;
+            if !request.follow {
+                std_command.arg("--nostream");
+            }
             tokio::process::Command::from(std_command)
         }
     };
@@ -192,13 +200,13 @@ fn send_line(connection: &Handle, view: u64, line: String) -> bool {
 /// Splits a stream into lines while keeping at most [`MAX_LINE`] bytes of
 /// the line being read, so one huge service line cannot grow memory.
 #[derive(Default)]
-struct LineBuffer {
+pub(crate) struct LineBuffer {
     bytes: Vec<u8>,
     dropping: bool,
 }
 
 impl LineBuffer {
-    fn push(&mut self, byte: u8) -> Option<String> {
+    pub(crate) fn push(&mut self, byte: u8) -> Option<String> {
         if byte == b'\n' {
             let line = String::from_utf8_lossy(&self.bytes).into_owned();
             self.bytes.clear();
@@ -216,7 +224,7 @@ impl LineBuffer {
         None
     }
 
-    fn finish(&mut self) -> Option<String> {
+    pub(crate) fn finish(&mut self) -> Option<String> {
         if self.bytes.is_empty() {
             return None;
         }

@@ -35,12 +35,14 @@ pub struct Key {
 
 impl Node {
     /// `~`, `null` or nothing at all, as in `key:` with no value.
+    #[must_use]
     pub fn is_null(&self) -> bool {
         matches!(&self.value, Value::Scalar { text, plain: true, tag: None }
             if matches!(text.as_str(), "" | "~" | "null" | "Null" | "NULL"))
     }
 
     /// What the node is, for "found …" labels.
+    #[must_use]
     pub fn kind(&self) -> String {
         match &self.value {
             _ if self.is_null() => "nothing".into(),
@@ -57,6 +59,7 @@ impl Node {
         }
     }
 
+    #[must_use]
     pub fn entries(&self) -> &[(Key, Node)] {
         match &self.value {
             Value::Map(entries) => entries,
@@ -65,6 +68,7 @@ impl Node {
     }
 
     /// The node at `path` below this one.
+    #[must_use]
     pub fn find(&self, path: &[&str]) -> Option<&Node> {
         let Some((first, rest)) = path.split_first() else {
             return Some(self);
@@ -82,6 +86,7 @@ impl Node {
 
     /// Where the value at `path` was written. A map or list points at its
     /// key instead, which reads better than its first child.
+    #[must_use]
     pub fn span_of(&self, path: &[&str]) -> Option<Span> {
         let node = self.find(path)?;
         match node.value {
@@ -91,6 +96,7 @@ impl Node {
     }
 
     /// Where the key at the end of `path` was written.
+    #[must_use]
     pub fn key_span(&self, path: &[&str]) -> Option<Span> {
         let (last, parent) = path.split_last()?;
         let parent = self.find(parent)?;
@@ -117,7 +123,7 @@ pub fn parse(text: &str) -> Result<Node, Problem> {
         let line = before.matches('\n').count() + 1;
         let col = before.rsplit('\n').next().unwrap_or(before).chars().count();
         return Err(
-            Problem::new("shipdeck.yaml has Windows line endings (CRLF); shipdeck reads LF only")
+            Problem::new("this file has Windows line endings (CRLF); shipdeck reads LF only")
                 .at(Some(Span::point(line, col)))
                 .label("a CR here")
                 .help("save it with LF line endings; in Git, `*.yaml text eol=lf` in .gitattributes keeps them"),
@@ -131,16 +137,16 @@ pub fn parse(text: &str) -> Result<Node, Problem> {
     loop {
         let (event, span) = reader.next()?;
         match event {
-            Event::StreamEnd => break,
-            Event::DocumentStart(..) => {
+            Event::StreamEnd { .. } => break,
+            Event::DocumentStart { .. } => {
                 if root.is_some() {
-                    return Err(Problem::new("shipdeck.yaml holds more than one document")
+                    return Err(Problem::new("this file holds more than one document")
                         .at(Some(span))
                         .label("a second document starts here")
                         .help("remove the `---` line and what follows it, or merge them"));
                 }
                 let (event, span) = reader.next()?;
-                if matches!(event, Event::DocumentEnd) {
+                if matches!(event, Event::DocumentEnd { .. }) {
                     continue;
                 }
                 root = Some(reader.node(event, span)?);
@@ -174,17 +180,23 @@ impl<'a> Reader<'a> {
                 ))
             }
             Some(Err(err)) => Err(syntax(&err)),
-            None => Err(Problem::new("shipdeck.yaml ends too early")),
+            None => Err(Problem::new("this file ends too early")),
         }
     }
 
     fn node(&mut self, event: Event<'a>, span: Span) -> Result<Node, Problem> {
         let (node, anchor) = match event {
-            Event::Scalar(text, style, anchor, tag) => (
+            Event::Scalar {
+                value: text,
+                style,
+                anchor_id: anchor,
+                tag,
+                ..
+            } => (
                 Node {
                     value: Value::Scalar {
                         text: text.into_owned(),
-                        plain: style == ScalarStyle::Plain,
+                        plain: matches!(style, ScalarStyle::Plain { .. }),
                         tag: tag
                             .map(|tag| tag.to_string())
                             .filter(|tag| tag.starts_with('!') && !tag.starts_with("!!")),
@@ -193,7 +205,7 @@ impl<'a> Reader<'a> {
                 },
                 anchor,
             ),
-            Event::Alias(id) => {
+            Event::Alias { anchor_id: id, .. } => {
                 let Some(found) = self.anchors.get(&id) else {
                     return Err(Problem::new("this alias names no anchor").at(Some(span)));
                 };
@@ -202,11 +214,13 @@ impl<'a> Reader<'a> {
                     span,
                 });
             }
-            Event::SequenceStart(_, anchor, _) => {
+            Event::SequenceStart {
+                anchor_id: anchor, ..
+            } => {
                 let mut items = Vec::new();
                 loop {
                     let (event, at) = self.next()?;
-                    if matches!(event, Event::SequenceEnd) {
+                    if matches!(event, Event::SequenceEnd { .. }) {
                         break;
                     }
                     items.push(self.node(event, at)?);
@@ -219,11 +233,13 @@ impl<'a> Reader<'a> {
                     anchor,
                 )
             }
-            Event::MappingStart(_, anchor, _) => {
+            Event::MappingStart {
+                anchor_id: anchor, ..
+            } => {
                 let mut entries: Vec<(Key, Node)> = Vec::new();
                 loop {
                     let (event, at) = self.next()?;
-                    if matches!(event, Event::MappingEnd) {
+                    if matches!(event, Event::MappingEnd { .. }) {
                         break;
                     }
                     let key = self.node(event, at)?;

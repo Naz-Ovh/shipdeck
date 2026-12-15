@@ -32,15 +32,55 @@ pub struct InitializeResult {
     pub capabilities: Vec<String>,
 }
 
-/// `workspace/open`: pick the folder of projects, and how to log in.
+/// `workspace/open`: pick the folder shipdeck runs in, and how to log in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WorkspaceOpen {
-    /// The folder whose subfolders each hold a `shipdeck.yaml`.
+    /// The folder shipdeck runs in: the project folder.
     pub root: String,
+    /// The root file named by `--config`; the folder's own root file is not
+    /// looked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<String>,
+    /// Deploy files named on the command line. Each is read as it is, and no
+    /// root file is needed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deploy_files: Vec<String>,
     pub login: Login,
     /// Server commands skip the login shell's startup files, on every server.
     #[serde(default)]
     pub no_shell_env: bool,
+    /// The env file named by `--env-file`. Without it, `.env` in `root` is
+    /// read when it exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_file: Option<String>,
+    /// The server details the flags set, for a run with one deploy.
+    #[serde(default, skip_serializing_if = "SshOverride::is_empty")]
+    pub ssh: SshOverride,
+    /// The root file's deploys this run uses, by name. Empty: every deploy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run: Vec<String>,
+}
+
+/// `--host`, `--port` and `--user`, as typed. The engine checks them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SshOverride {
+    /// `--host`: replaces `server.ssh.host`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// `--port`: replaces `server.ssh.port`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+    /// `--user`: replaces `server.ssh.user`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+}
+
+impl SshOverride {
+    /// Whether no flag is set.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.host.is_none() && self.port.is_none() && self.user.is_none()
+    }
 }
 
 /// What `workspace/open` answers.
@@ -62,41 +102,6 @@ pub struct StatusGet {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ServerInfoGet {
     pub deployable: String,
-}
-
-/// What guided setup may grant on the server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SetupAccess {
-    /// Password-free sudo for every command.
-    Full,
-    /// Password-free sudo for exactly the commands shipdeck runs.
-    Commands,
-}
-
-/// `server/setup`: prepare a server once, from the app.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ServerSetup {
-    pub deployable: String,
-    pub access: SetupAccess,
-    /// The user's sudo password, for this run only. It is never saved.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sudo_password: Option<String>,
-}
-
-/// What guided setup did.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct SetupReport {
-    pub os: String,
-    pub user: String,
-    pub dir: String,
-    /// `root`, `full sudo` or `commands`.
-    pub access: String,
-    /// Packages this run installed.
-    #[serde(default)]
-    pub installed: Vec<String>,
-    #[serde(default)]
-    pub notes: Vec<String>,
 }
 
 /// `work/get`: the live release, unfinished files, and recent events.
@@ -250,7 +255,7 @@ pub struct LogsStop {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DeployStart {
     pub deployable: String,
-    /// What a failure after the switch does; overrides `pipeline.failed`.
+    /// What a failure after the switch does; overrides `release.steps.rollback.mode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_failure: Option<OnFailure>,
 }

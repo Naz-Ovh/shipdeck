@@ -72,8 +72,7 @@ fn operation_status(app: &App) -> Line<'static> {
     let slug = app
         .deployables
         .get(op.deployable)
-        .map(|d| d.slug.clone())
-        .unwrap_or_default();
+        .map_or_else(String::new, |d| d.slug.clone());
     let verb = match op.kind {
         OpKind::Deploy => "Deploying",
         OpKind::Rollback { .. } => "Rolling back",
@@ -125,10 +124,6 @@ pub fn footer(frame: &mut Frame, area: Rect, app: &App) {
         Some(Modal::AskRollback { .. }) => &[("y", "roll back now"), ("n", "keep it live")],
         Some(Modal::AskUnchanged { .. }) => &[("y", "deploy anyway"), ("n", "stop here")],
         Some(Modal::ConfirmCleanup { .. }) => &[("y", "remove"), ("n", "keep")],
-        Some(Modal::SetupAccess { .. }) => {
-            &[("f", "full sudo"), ("c", "commands"), ("esc", "cancel")]
-        }
-        Some(Modal::SetupPassword { .. }) => &[("⏎", "continue"), ("esc", "cancel")],
         Some(Modal::Notice { .. }) => &[("⏎", "close")],
         Some(_) => &[("y", "yes"), ("n", "no")],
         None if app.logs.is_some() => &[

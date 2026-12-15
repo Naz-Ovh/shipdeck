@@ -1,4 +1,4 @@
-//! Problems in a `shipdeck.yaml`, and how they are printed when shipdeck
+//! Problems in a config file, and how they are printed when shipdeck
 //! refuses to start: one block per problem with the line it is on, a caret
 //! under the spot and a hint, in colour on a terminal.
 
@@ -155,24 +155,50 @@ impl Paint {
 #[must_use]
 pub fn render(files: &[FileProblems], base: &Path, color: bool, outcome: &str) -> String {
     let paint = Paint { on: color };
+    // A file that was never read has nothing to point at: the message alone
+    // says what is wrong, such as the folder with no root file.
+    if files.iter().all(|file| file.source.is_none()) {
+        let mut out = String::new();
+        let _ = writeln!(out, "{} {}", paint.red("✘"), paint.bold(outcome));
+        for file in files {
+            for problem in &file.problems {
+                let _ = writeln!(
+                    out,
+                    "  {}{} {}",
+                    paint.red("error"),
+                    paint.bold(":"),
+                    paint.wrap("1", &paint.keys(&problem.message, "1"))
+                );
+                if !problem.label.is_empty() {
+                    let _ = writeln!(out, "  = {}", paint.keys(&problem.label, "1"));
+                }
+                if let Some(help) = &problem.help
+                    && !help.is_empty()
+                {
+                    let _ = writeln!(out, "  = help: {help}");
+                }
+            }
+        }
+        return out;
+    }
     let count: usize = files.iter().map(|f| f.problems.len()).sum();
     let mut out = String::new();
-    let files_text = if files.len() == 1 {
-        "1 shipdeck.yaml file has".to_string()
-    } else {
-        format!("{} shipdeck.yaml files have", files.len())
-    };
+    // The heading names the file the problems are in: the root file, a
+    // deploy file, or any file `-c` names.
     let problems_text = if count == 1 {
         "1 problem".to_string()
     } else {
         format!("{count} problems")
     };
-    let _ = writeln!(
-        out,
-        "{} {}",
-        paint.red("✘"),
-        paint.bold(&format!("{outcome}: {files_text} {problems_text}"))
-    );
+    let heading = if files.len() == 1 {
+        let name = files
+            .first()
+            .map_or_else(String::new, |file| short_name(&file.path));
+        format!("{outcome}: {problems_text} in {name}")
+    } else {
+        format!("{outcome}: {problems_text} in {} files", files.len())
+    };
+    let _ = writeln!(out, "{} {}", paint.red("✘"), paint.bold(&heading));
     for file in files {
         let shown = file.path.strip_prefix(base).unwrap_or(&file.path);
         let short = short_name(&file.path);
@@ -180,8 +206,7 @@ pub fn render(files: &[FileProblems], base: &Path, color: bool, outcome: &str) -
         let lines: Vec<&str> = file
             .source
             .as_deref()
-            .map(|s| s.lines().collect())
-            .unwrap_or_default();
+            .map_or_else(Vec::new, |s| s.lines().collect());
         for (index, problem) in file.problems.iter().enumerate() {
             if index > 0 {
                 out.push('\n');
@@ -192,12 +217,11 @@ pub fn render(files: &[FileProblems], base: &Path, color: bool, outcome: &str) -
     out
 }
 
-/// `web-prod/shipdeck.yaml`: the deployable's folder and the file.
+/// `production/deploy.yaml`: the file and the folder it is in.
 fn short_name(path: &Path) -> String {
     let file = path
         .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     match path.parent().and_then(Path::file_name) {
         Some(folder) => format!("{}/{file}", folder.to_string_lossy()),
         None => file,

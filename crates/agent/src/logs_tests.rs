@@ -1,4 +1,44 @@
-use super::{LineBuffer, MAX_LINE};
+use std::collections::BTreeMap;
+
+use super::{LineBuffer, MAX_LINE, command};
+use shipdeck_protocol::message::agent::{AgentLogsFollow, AgentManager, AgentService};
+
+fn systemd_request(follow: bool) -> AgentLogsFollow {
+    AgentLogsFollow {
+        service: AgentService {
+            root: "/opt/app".into(),
+            service: "app".into(),
+            manager: AgentManager::Systemd,
+            pm2_file: String::new(),
+            user: "deploy".into(),
+            env: BTreeMap::new(),
+            env_file: None,
+        },
+        lines: 30,
+        follow,
+    }
+}
+
+#[test]
+fn recent_logs_end_without_following() {
+    let env = crate::login_env::LoginEnv::default();
+    let args = |follow| -> Vec<String> {
+        command(&env, &systemd_request(follow))
+            .expect("log command")
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    };
+    let following = args(true);
+    assert!(following.iter().any(|arg| arg == "-f"), "{following:?}");
+    let recent = args(false);
+    assert!(!recent.iter().any(|arg| arg == "-f"), "{recent:?}");
+    assert!(
+        recent.windows(2).any(|pair| pair == ["-n", "30"]),
+        "{recent:?}"
+    );
+}
 
 #[test]
 fn splits_lines_and_keeps_the_end_of_a_stream_without_a_newline() {

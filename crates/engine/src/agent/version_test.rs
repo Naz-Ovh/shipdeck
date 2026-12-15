@@ -1,4 +1,4 @@
-use super::{Action, Installed, Version, choose};
+use super::{Action, Installed, Version, choose, compatible};
 
 fn version(text: &str) -> Version {
     Version::parse(text).expect("a version")
@@ -7,7 +7,7 @@ fn version(text: &str) -> Version {
 fn installed(text: &str) -> Installed {
     let version = version(text);
     Installed {
-        path: format!("/opt/shipdeck/agent/v{text}/agent"),
+        path: format!("/var/lib/shipdeck/agent/v{text}/agent"),
         version,
         label: text.to_string(),
     }
@@ -34,6 +34,22 @@ fn reads_three_number_versions() {
 fn same_major_different_minor_and_patch_is_used() {
     let cli = version("5.1.0");
     let found = vec![installed("5.2.3")];
+    assert_eq!(choose(&cli, &found), Action::Use(found[0].clone()));
+}
+
+#[test]
+fn zero_major_different_minor_is_not_reused() {
+    let cli = version("0.11.0");
+    let found = vec![installed("0.10.0")];
+    assert!(!compatible(&cli, &found[0].version));
+    assert_eq!(choose(&cli, &found), Action::Replace);
+}
+
+#[test]
+fn zero_major_same_minor_different_patch_is_used() {
+    let cli = version("0.11.1");
+    let found = vec![installed("0.11.0")];
+    assert!(compatible(&cli, &found[0].version));
     assert_eq!(choose(&cli, &found), Action::Use(found[0].clone()));
 }
 

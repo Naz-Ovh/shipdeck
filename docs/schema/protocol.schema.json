@@ -1,5 +1,5 @@
 {
-  "$id": "https://raw.githubusercontent.com/Naz-Ovh/shipdeck/v0.9.0/docs/schema/protocol.schema.json",
+  "$id": "https://raw.githubusercontent.com/Naz-Ovh/shipdeck/v0.11.1/docs/schema/protocol.schema.json",
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "Action": {
@@ -101,6 +101,127 @@
         "artifacts"
       ],
       "title": "AgentCleanupWork",
+      "type": "object"
+    },
+    "AgentCommandEnded": {
+      "description": "A running command ended, with its exit code or why it failed.",
+      "properties": {
+        "code": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "run": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "title": "AgentCommandEnded",
+      "type": "object"
+    },
+    "AgentCommandLease": {
+      "description": "`agent/command_lease`: one deployment folder's running-command lease.",
+      "properties": {
+        "root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ],
+      "title": "AgentCommandLease",
+      "type": "object"
+    },
+    "AgentCommandLeaseStatus": {
+      "description": "Whether a deploy-file command is still running for the folder.",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "active"
+      ],
+      "title": "AgentCommandLeaseStatus",
+      "type": "object"
+    },
+    "AgentCommandLine": {
+      "description": "One line of a running command's output.",
+      "properties": {
+        "line": {
+          "type": "string"
+        },
+        "run": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stream": {
+          "$ref": "#/definitions/AgentCommandStream"
+        }
+      },
+      "required": [
+        "run",
+        "stream",
+        "line"
+      ],
+      "title": "AgentCommandLine",
+      "type": "object"
+    },
+    "AgentCommandOutput": {
+      "description": "Lines a host command printed.",
+      "properties": {
+        "stderr": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "stdout": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "title": "AgentCommandOutput",
+      "type": "object"
+    },
+    "AgentCommandStream": {
+      "description": "Which output stream a command line came from.",
+      "enum": [
+        "stdout",
+        "stderr"
+      ],
+      "title": "AgentCommandStream",
+      "type": "string"
+    },
+    "AgentCreateAppDir": {
+      "description": "`agent/create_app_dir`: the deployment folder to make.",
+      "properties": {
+        "root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ],
+      "title": "AgentCreateAppDir",
       "type": "object"
     },
     "AgentDiscard": {
@@ -327,6 +448,132 @@
       "title": "AgentFileKind",
       "type": "string"
     },
+    "AgentHealthFetch": {
+      "description": "One health URL to fetch as `user` inside the project `root`.",
+      "properties": {
+        "root": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "user": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "root",
+        "user",
+        "url"
+      ],
+      "title": "AgentHealthFetch",
+      "type": "object"
+    },
+    "AgentHealthFetchResult": {
+      "description": "The result of one health URL fetch.",
+      "properties": {
+        "result": {
+          "$ref": "#/definitions/AgentHealthResult"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "AgentHealthFetchResult",
+      "type": "object"
+    },
+    "AgentHealthProbeRequest": {
+      "description": "The service and optional health URL to probe.",
+      "properties": {
+        "service": {
+          "$ref": "#/definitions/AgentService"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user": {
+          "description": "The user the health URL is fetched as.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "user"
+      ],
+      "title": "AgentHealthProbeRequest",
+      "type": "object"
+    },
+    "AgentHealthProbeResult": {
+      "description": "The service's live state, restart count and HTTP check when a URL was set.",
+      "properties": {
+        "http": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AgentHealthResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "restarts": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "AgentHealthProbeResult",
+      "type": "object"
+    },
+    "AgentHealthResult": {
+      "description": "What a health URL answered.",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "Any successful curl or wget answer.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The client ran but the URL did not answer.",
+          "properties": {
+            "failed": {
+              "properties": {
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "failed"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "no_client",
+          "description": "Neither curl nor wget is on the user's PATH.",
+          "type": "string"
+        }
+      ],
+      "title": "AgentHealthResult"
+    },
     "AgentHello": {
       "description": "`agent/hello`: what the engine says about itself.",
       "properties": {
@@ -335,6 +582,11 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "shell_env": {
+          "default": true,
+          "description": "Whether app commands get the login shell's environment.",
+          "type": "boolean"
         },
         "version": {
           "description": "The engine's version, such as `0.7.1`.",
@@ -379,8 +631,32 @@
       "title": "AgentHelloResult",
       "type": "object"
     },
+    "AgentInstallUnit": {
+      "description": "`agent/install_unit`: one systemd unit and its text.",
+      "properties": {
+        "name": {
+          "description": "The unit name without `.service`.",
+          "type": "string"
+        },
+        "root": {
+          "description": "Absolute deployment folder.",
+          "type": "string"
+        },
+        "unit": {
+          "description": "The rendered unit file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root",
+        "name",
+        "unit"
+      ],
+      "title": "AgentInstallUnit",
+      "type": "object"
+    },
     "AgentLinkShared": {
-      "description": "`agent/link_shared`: link service.shared folders into a release.",
+      "description": "`agent/link_shared`: link the `shared` folders into a release.",
       "properties": {
         "release": {
           "type": "string"
@@ -455,6 +731,11 @@
     "AgentLogsFollow": {
       "description": "`agent/logs_follow`: the service's log, from its last lines.",
       "properties": {
+        "follow": {
+          "default": true,
+          "description": "Follow new lines; false prints the recent lines and ends.",
+          "type": "boolean"
+        },
         "lines": {
           "format": "uint32",
           "minimum": 0,
@@ -750,6 +1031,101 @@
       "title": "AgentReleasesRequest",
       "type": "object"
     },
+    "AgentRetireProcess": {
+      "description": "`agent/retire_process`: the process to remove.",
+      "properties": {
+        "manager": {
+          "$ref": "#/definitions/AgentManager"
+        },
+        "root": {
+          "description": "Absolute deployment folder.",
+          "type": "string"
+        },
+        "service": {
+          "description": "The systemd unit or PM2 app.",
+          "type": "string"
+        },
+        "user": {
+          "description": "The user PM2 runs as.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root",
+        "service",
+        "manager",
+        "user"
+      ],
+      "title": "AgentRetireProcess",
+      "type": "object"
+    },
+    "AgentRunCommand": {
+      "description": "`agent/run_command`: one shell command as the execution user.",
+      "properties": {
+        "command": {
+          "description": "The shell text from the deploy file.",
+          "type": "string"
+        },
+        "dir": {
+          "description": "The folder the command runs in, inside `root`.",
+          "type": "string"
+        },
+        "env_file": {
+          "description": "An environment file inside `root`, read without shell expansion.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "process_env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "The process environment, applied first.",
+          "type": "object"
+        },
+        "root": {
+          "description": "The deployment folder, which holds the lease file.",
+          "type": "string"
+        },
+        "user": {
+          "description": "The account the command runs as.",
+          "type": "string"
+        },
+        "vars": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "The `SHIPDECK_*` variables, applied last.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "root",
+        "dir",
+        "user",
+        "command"
+      ],
+      "title": "AgentRunCommand",
+      "type": "object"
+    },
+    "AgentRunView": {
+      "description": "The agent's id for one running command.",
+      "properties": {
+        "run": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "title": "AgentRunView",
+      "type": "object"
+    },
     "AgentService": {
       "description": "One service on one deployment, as the agent runs it.",
       "properties": {
@@ -816,6 +1192,15 @@
         },
         "service": {
           "$ref": "#/definitions/AgentService"
+        },
+        "view": {
+          "description": "When set, output lines arrive as `agent/service_line` with this id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -825,9 +1210,60 @@
       "title": "AgentServiceControl",
       "type": "object"
     },
+    "AgentServiceEnded": {
+      "description": "Every output line of a streamed service change has been sent.",
+      "properties": {
+        "view": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "view"
+      ],
+      "title": "AgentServiceEnded",
+      "type": "object"
+    },
+    "AgentServiceLine": {
+      "description": "One output line from a service change asked to stream.",
+      "properties": {
+        "line": {
+          "type": "string"
+        },
+        "stream": {
+          "$ref": "#/definitions/AgentCommandStream"
+        },
+        "view": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "view",
+        "stream",
+        "line"
+      ],
+      "title": "AgentServiceLine",
+      "type": "object"
+    },
     "AgentShutdown": {
       "description": "`agent/shutdown`: nothing to say; the request itself is the message.",
       "title": "AgentShutdown",
+      "type": "object"
+    },
+    "AgentStaticStatus": {
+      "description": "`agent/static_status`: the static deployment folder to inspect.",
+      "properties": {
+        "root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ],
+      "title": "AgentStaticStatus",
       "type": "object"
     },
     "AgentStatus": {
@@ -990,7 +1426,7 @@
               "type": "null"
             }
           ],
-          "description": "What a failure after the switch does; overrides `pipeline.failed`."
+          "description": "What a failure after the switch does; overrides `release.steps.rollback.mode`."
         }
       },
       "required": [
@@ -1002,6 +1438,14 @@
     "DeployableInfo": {
       "description": "One project in the workspace, as `workspace/open` reports it.",
       "properties": {
+        "apps": {
+          "default": [],
+          "description": "The app names, in the order they run.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "dir": {
           "default": "",
           "description": "`dir`: where the project lives on the server.",
@@ -1009,15 +1453,15 @@
         },
         "folder": {
           "default": "",
-          "description": "The project's folder on this PC, where its `shipdeck.yaml` is.",
+          "description": "The deploy file on this PC, or the root file an inline deploy lives in.",
           "type": "string"
         },
         "host": {
-          "description": "`ssh.host` from `shipdeck.yaml`: an alias or an address.",
+          "description": "`ssh.host`: an alias or an address.",
           "type": "string"
         },
         "name": {
-          "description": "The `name` from `shipdeck.yaml`.",
+          "description": "The `name` of the deploy file.",
           "type": "string"
         },
         "port": {
@@ -1029,8 +1473,22 @@
           "type": "integer"
         },
         "slug": {
-          "description": "The folder's name; what every other message calls the project.",
+          "description": "The deploy's name, from the root file or the deploy file.",
           "type": "string"
+        },
+        "ssh_from": {
+          "description": "Where a server detail came from when it is not the file, such as `host from --host`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unavailable": {
+          "description": "Why the deploy cannot run, such as a variable that is not set. It is listed, and no request for it works.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "user": {
           "type": [
@@ -1329,6 +1787,19 @@
           "required": [
             "kind",
             "password"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No password or key, for a server that allows it.",
+          "properties": {
+            "kind": {
+              "const": "passwordless",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
           ],
           "type": "object"
         }
@@ -1764,7 +2235,7 @@
       ]
     },
     "Problem": {
-      "description": "One mistake in a `shipdeck.yaml`, at its line and column.",
+      "description": "One mistake in a config file, at its line and column.",
       "properties": {
         "column": {
           "format": "uint32",
@@ -1772,7 +2243,7 @@
           "type": "integer"
         },
         "file": {
-          "description": "The `shipdeck.yaml` path, as it was opened.",
+          "description": "The config file's path, as it was opened.",
           "type": "string"
         },
         "hint": {
@@ -2099,16 +2570,43 @@
     "ServerFacts": {
       "description": "Current Linux system information; byte counts are in bytes.",
       "properties": {
+        "active": {
+          "default": "",
+          "description": "The service's state in systemd's words.",
+          "type": "string"
+        },
         "agent_version": {
           "type": "string"
         },
         "arch": {
           "type": "string"
         },
+        "content": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "cpu_count": {
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "current": {
+          "description": "The release `current` points to, and its content fingerprint.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dir_exists": {
+          "default": false,
+          "description": "Whether the deployment folder exists and the execution user may write it.",
+          "type": "boolean"
+        },
+        "dir_writable": {
+          "default": false,
+          "type": "boolean"
         },
         "disk_available": {
           "format": "uint64",
@@ -2123,6 +2621,22 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "free_bytes": {
+          "description": "Free bytes on the filesystem behind the deployment folder.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "glibc": {
+          "description": "The glibc version `ldd --version` reports, when there is one.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "kernel": {
           "type": "string"
@@ -2144,6 +2658,18 @@
           "type": "array"
         },
         "os": {
+          "type": "string"
+        },
+        "pm2_version": {
+          "description": "`pm2 -v` output when PM2 is the service's manager.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "systemd": {
+          "default": "",
+          "description": "`systemctl is-active` for the service name, whichever manager it uses.",
           "type": "string"
         },
         "tools": {
@@ -2184,6 +2710,30 @@
       "properties": {
         "disk_path": {
           "type": "string"
+        },
+        "service": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AgentService"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The service to inspect, when the deployment has a process."
+        },
+        "tools": {
+          "default": [],
+          "description": "Programs to find on the user's PATH; empty asks for the usual tools.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "user": {
+          "default": "",
+          "description": "The account whose login environment and permissions are used.",
+          "type": "string"
         }
       },
       "required": [
@@ -2205,30 +2755,6 @@
       "title": "ServerInfoGet",
       "type": "object"
     },
-    "ServerSetup": {
-      "description": "`server/setup`: prepare a server once, from the app.",
-      "properties": {
-        "access": {
-          "$ref": "#/definitions/SetupAccess"
-        },
-        "deployable": {
-          "type": "string"
-        },
-        "sudo_password": {
-          "description": "The user's sudo password, for this run only. It is never saved.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "deployable",
-        "access"
-      ],
-      "title": "ServerSetup",
-      "type": "object"
-    },
     "ServiceControl": {
       "description": "`service/control`: start, stop or restart the service.",
       "properties": {
@@ -2246,61 +2772,31 @@
       "title": "ServiceControl",
       "type": "object"
     },
-    "SetupAccess": {
-      "description": "What guided setup may grant on the server.",
-      "oneOf": [
-        {
-          "const": "full",
-          "description": "Password-free sudo for every command.",
-          "type": "string"
-        },
-        {
-          "const": "commands",
-          "description": "Password-free sudo for exactly the commands shipdeck runs.",
-          "type": "string"
-        }
-      ],
-      "title": "SetupAccess"
-    },
-    "SetupReport": {
-      "description": "What guided setup did.",
+    "SshOverride": {
+      "description": "`--host`, `--port` and `--user`, as typed. The engine checks them.",
       "properties": {
-        "access": {
-          "description": "`root`, `full sudo` or `commands`.",
-          "type": "string"
+        "host": {
+          "description": "`--host`: replaces `server.ssh.host`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
-        "dir": {
-          "type": "string"
-        },
-        "installed": {
-          "default": [],
-          "description": "Packages this run installed.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "notes": {
-          "default": [],
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "os": {
-          "type": "string"
+        "port": {
+          "description": "`--port`: replaces `server.ssh.port`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "user": {
-          "type": "string"
+          "description": "`--user`: replaces `server.ssh.user`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
-      "required": [
-        "os",
-        "user",
-        "dir",
-        "access"
-      ],
-      "title": "SetupReport",
       "type": "object"
     },
     "StatusGet": {
@@ -2623,8 +3119,29 @@
       "type": "object"
     },
     "WorkspaceOpen": {
-      "description": "`workspace/open`: pick the folder of projects, and how to log in.",
+      "description": "`workspace/open`: pick the folder shipdeck runs in, and how to log in.",
       "properties": {
+        "config": {
+          "description": "The root file named by `--config`; the folder's own root file is not looked for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deploy_files": {
+          "description": "Deploy files named on the command line. Each is read as it is, and no root file is needed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "env_file": {
+          "description": "The env file named by `--env-file`. Without it, `.env` in `root` is read when it exists.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "login": {
           "$ref": "#/definitions/Login"
         },
@@ -2634,8 +3151,23 @@
           "type": "boolean"
         },
         "root": {
-          "description": "The folder whose subfolders each hold a `shipdeck.yaml`.",
+          "description": "The folder shipdeck runs in: the project folder.",
           "type": "string"
+        },
+        "run": {
+          "description": "The root file's deploys this run uses, by name. Empty: every deploy.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ssh": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/SshOverride"
+            }
+          ],
+          "description": "The server details the flags set, for a run with one deploy."
         }
       },
       "required": [

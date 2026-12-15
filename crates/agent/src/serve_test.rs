@@ -25,6 +25,7 @@ fn hello(protocol: u32) -> AgentHello {
     AgentHello {
         protocol,
         version: "0.7.1".into(),
+        shell_env: true,
     }
 }
 

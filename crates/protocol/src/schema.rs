@@ -7,24 +7,27 @@ use serde_json::{Map, Value, json};
 
 use crate::message::{
     AgentBackupCreate, AgentBackupCreated, AgentBackupRestore, AgentCleaned, AgentCleanupWork,
-    AgentDiscard, AgentDropRequest, AgentEvent, AgentEventAppend, AgentEventSaved, AgentEvents,
-    AgentEventsAfter, AgentEventsRecent, AgentFileInfo, AgentFileKind, AgentHello,
-    AgentHelloResult, AgentLinkShared, AgentLogLine, AgentLogsEnded, AgentLogsFollow,
-    AgentLogsStop, AgentLogsView, AgentManager, AgentOk, AgentPing, AgentRelease,
+    AgentCommandEnded, AgentCommandLease, AgentCommandLeaseStatus, AgentCommandLine,
+    AgentCommandOutput, AgentCommandStream, AgentCreateAppDir, AgentDiscard, AgentDropRequest,
+    AgentEvent, AgentEventAppend, AgentEventSaved, AgentEvents, AgentEventsAfter,
+    AgentEventsRecent, AgentFileInfo, AgentFileKind, AgentHealthFetch, AgentHealthFetchResult,
+    AgentHealthProbeRequest, AgentHealthProbeResult, AgentHealthResult, AgentHello,
+    AgentHelloResult, AgentInstallUnit, AgentLinkShared, AgentLogLine, AgentLogsEnded,
+    AgentLogsFollow, AgentLogsStop, AgentLogsView, AgentManager, AgentOk, AgentPing, AgentRelease,
     AgentReleaseContents, AgentReleaseContentsRequest, AgentReleaseFile, AgentReleaseFiles,
     AgentReleaseFilesRequest, AgentReleaseKind, AgentReleaseRead, AgentReleaseReadRequest,
-    AgentReleases, AgentReleasesRequest, AgentService, AgentServiceAction, AgentServiceControl,
-    AgentShutdown, AgentStatus, AskRollback, AskSecret, AskTrustHost, AskUnchanged,
-    ConnectionClose, DeployStart, DeployableInfo, Done, EventsRead, EventsReadResult, FileInfo,
-    HashCurrent, HashCurrentResult, Initialize, InitializeResult, InspectWork, LogsEnded,
+    AgentReleases, AgentReleasesRequest, AgentRetireProcess, AgentRunCommand, AgentRunView,
+    AgentService, AgentServiceAction, AgentServiceControl, AgentServiceEnded, AgentServiceLine,
+    AgentShutdown, AgentStaticStatus, AgentStatus, AskRollback, AskSecret, AskTrustHost,
+    AskUnchanged, ConnectionClose, DeployStart, DeployableInfo, Done, EventsRead, EventsReadResult,
+    FileInfo, HashCurrent, HashCurrentResult, Initialize, InitializeResult, InspectWork, LogsEnded,
     LogsFollow, LogsFollowResult, LogsLine, LogsStop, Manifest, OpFinished, OpLog, OpProgress,
     OpRelease, OpStep, OperationStarted, Problem, ProjectLock, ReleaseContents,
     ReleaseContentsResult, ReleaseInfo, ReleaseName, ReleaseReadFile, ReleaseReadFileResult,
     ReleasesList, ReleasesListResult, RollbackStart, SecretAnswer, ServerFacts, ServerFactsRequest,
-    ServerInfoGet, ServerSetup, ServiceControl, SetupAccess, SetupReport, StatusGet,
-    StatusGetResult, SwitchRelease, UnpackRelease, UnpackResult, UploadPrepare, UploadReservation,
-    WorkCleanup, WorkCleanupResult, WorkGet, WorkInspection, WorkReport, WorkspaceOpen,
-    WorkspaceOpenResult,
+    ServerInfoGet, ServiceControl, StatusGet, StatusGetResult, SwitchRelease, UnpackRelease,
+    UnpackResult, UploadPrepare, UploadReservation, WorkCleanup, WorkCleanupResult, WorkGet,
+    WorkInspection, WorkReport, WorkspaceOpen, WorkspaceOpenResult,
 };
 
 /// The file in the shipdeck repository, published with each release.
@@ -82,7 +85,32 @@ fn messages() -> Vec<(&'static str, Value)> {
 
 /// The agent's words, sent over its own SSH channel.
 fn agent_messages() -> Vec<(&'static str, Value)> {
+    let mut messages = agent_foundation_messages();
+    messages.extend(agent_service_messages());
+    messages.extend(agent_release_messages());
+    messages.extend(agent_log_messages());
+    messages.extend(agent_run_messages());
+    messages.extend(agent_state_messages());
+    messages
+}
+
+/// Health, handshake, project and work messages.
+fn agent_foundation_messages() -> Vec<(&'static str, Value)> {
     vec![
+        ("AgentHealthFetch", schema_for::<AgentHealthFetch>()),
+        ("AgentHealthResult", schema_for::<AgentHealthResult>()),
+        (
+            "AgentHealthFetchResult",
+            schema_for::<AgentHealthFetchResult>(),
+        ),
+        (
+            "AgentHealthProbeRequest",
+            schema_for::<AgentHealthProbeRequest>(),
+        ),
+        (
+            "AgentHealthProbeResult",
+            schema_for::<AgentHealthProbeResult>(),
+        ),
         ("AgentHello", schema_for::<AgentHello>()),
         ("AgentOk", schema_for::<AgentOk>()),
         ("ProjectLock", schema_for::<ProjectLock>()),
@@ -91,20 +119,36 @@ fn agent_messages() -> Vec<(&'static str, Value)> {
         ("ServerFacts", schema_for::<ServerFacts>()),
         ("ServerFactsRequest", schema_for::<ServerFactsRequest>()),
         ("ServerInfoGet", schema_for::<ServerInfoGet>()),
-        ("ServerSetup", schema_for::<ServerSetup>()),
-        ("SetupAccess", schema_for::<SetupAccess>()),
-        ("SetupReport", schema_for::<SetupReport>()),
         ("WorkGet", schema_for::<WorkGet>()),
         ("WorkReport", schema_for::<WorkReport>()),
         ("WorkCleanup", schema_for::<WorkCleanup>()),
         ("WorkCleanupResult", schema_for::<WorkCleanupResult>()),
         ("EventsRead", schema_for::<EventsRead>()),
         ("EventsReadResult", schema_for::<EventsReadResult>()),
+    ]
+}
+
+/// Service installation and control messages.
+fn agent_service_messages() -> Vec<(&'static str, Value)> {
+    vec![
         ("AgentService", schema_for::<AgentService>()),
+        ("AgentCreateAppDir", schema_for::<AgentCreateAppDir>()),
+        ("AgentCommandOutput", schema_for::<AgentCommandOutput>()),
+        ("AgentInstallUnit", schema_for::<AgentInstallUnit>()),
+        ("AgentRetireProcess", schema_for::<AgentRetireProcess>()),
+        ("AgentStaticStatus", schema_for::<AgentStaticStatus>()),
         ("AgentManager", schema_for::<AgentManager>()),
         ("AgentStatus", schema_for::<AgentStatus>()),
         ("AgentServiceAction", schema_for::<AgentServiceAction>()),
         ("AgentServiceControl", schema_for::<AgentServiceControl>()),
+        ("AgentServiceLine", schema_for::<AgentServiceLine>()),
+        ("AgentServiceEnded", schema_for::<AgentServiceEnded>()),
+    ]
+}
+
+/// Release inspection, linking and backup messages.
+fn agent_release_messages() -> Vec<(&'static str, Value)> {
+    vec![
         ("AgentReleases", schema_for::<AgentReleases>()),
         ("AgentReleasesRequest", schema_for::<AgentReleasesRequest>()),
         ("AgentRelease", schema_for::<AgentRelease>()),
@@ -119,11 +163,39 @@ fn agent_messages() -> Vec<(&'static str, Value)> {
         ("AgentBackupCreate", schema_for::<AgentBackupCreate>()),
         ("AgentBackupCreated", schema_for::<AgentBackupCreated>()),
         ("AgentBackupRestore", schema_for::<AgentBackupRestore>()),
+    ]
+}
+
+/// Log streaming messages.
+fn agent_log_messages() -> Vec<(&'static str, Value)> {
+    vec![
         ("AgentLogsFollow", schema_for::<AgentLogsFollow>()),
         ("AgentLogsView", schema_for::<AgentLogsView>()),
         ("AgentLogsStop", schema_for::<AgentLogsStop>()),
         ("AgentLogLine", schema_for::<AgentLogLine>()),
         ("AgentLogsEnded", schema_for::<AgentLogsEnded>()),
+    ]
+}
+
+/// Long-running command messages.
+fn agent_run_messages() -> Vec<(&'static str, Value)> {
+    vec![
+        ("AgentRunCommand", schema_for::<AgentRunCommand>()),
+        ("AgentRunView", schema_for::<AgentRunView>()),
+        ("AgentCommandStream", schema_for::<AgentCommandStream>()),
+        ("AgentCommandLine", schema_for::<AgentCommandLine>()),
+        ("AgentCommandEnded", schema_for::<AgentCommandEnded>()),
+        ("AgentCommandLease", schema_for::<AgentCommandLease>()),
+        (
+            "AgentCommandLeaseStatus",
+            schema_for::<AgentCommandLeaseStatus>(),
+        ),
+    ]
+}
+
+/// State, event, inspection, hash and upload messages.
+fn agent_state_messages() -> Vec<(&'static str, Value)> {
+    vec![
         ("AgentCleanupWork", schema_for::<AgentCleanupWork>()),
         ("AgentCleaned", schema_for::<AgentCleaned>()),
         ("AgentDiscard", schema_for::<AgentDiscard>()),

@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, params};
+
+use crate::place;
 use shipdeck_protocol::message::agent::{
     AgentEvent, AgentEventAppend, AgentEventSaved, AgentEvents, AgentEventsAfter, AgentEventsRecent,
 };
@@ -99,23 +101,32 @@ impl Store {
         Ok(AgentEvents { events })
     }
 
-    /// The last activation event of one release that was not a health pass.
+    /// The last activation event of one release, unless a confirmation came after it.
     fn unconfirmed_activation(&self, project: &str, operation: &str) -> Result<Option<String>> {
         let mut query = self.0.prepare(
             "SELECT kind FROM events WHERE project = ?1 AND operation = ?2 \
              AND kind IN ('switch_started', 'switch_completed', 'service_restarted', \
-                          'health_passed') ORDER BY sequence DESC LIMIT 1",
+                          'health_passed', 'deploy_completed', 'rollback_completed', \
+                          'activation_verified') ORDER BY sequence DESC LIMIT 1",
         )?;
         let mut rows = query.query(params![project, operation])?;
         Ok(match rows.next()? {
             Some(row) => {
                 let kind: String = row.get(0)?;
-                (kind != "health_passed").then_some(kind)
+                (!CONFIRMATIONS.contains(&kind.as_str())).then_some(kind)
             }
             None => None,
         })
     }
 }
+
+/// Events that confirm a release went live after its switch.
+const CONFIRMATIONS: [&str; 4] = [
+    "health_passed",
+    "deploy_completed",
+    "rollback_completed",
+    "activation_verified",
+];
 
 fn check_project(project: Option<&str>) -> Result<()> {
     if project.is_some_and(|p| p.is_empty() || p.len() > 4096) {
@@ -167,41 +178,21 @@ pub(crate) async fn unconfirmed_activation(
 
 /// The state file when it already exists; nothing is created.
 fn existing_state_path() -> Option<PathBuf> {
-    let path = home().ok()?.join(".shipdeck").join("state.db");
+    let operator = crate::owner::operator().ok()?;
+    let path = place::state_file(Path::new(place::SHIPDECK_ROOT), &operator.name).ok()?;
     path.is_file().then_some(path)
 }
 
-/// The deploy user's home, passed at launch, so a root agent does not move
-/// the event history to `/root`.
-fn home() -> Result<PathBuf> {
-    let home = std::env::var_os("SHIPDECK_OPERATOR_HOME")
-        .or_else(|| std::env::var_os("HOME"))
-        .context("the agent did not receive its operator home")?;
-    let home = PathBuf::from(home);
-    if !home.is_absolute() {
-        bail!("the agent operator home must be absolute");
-    }
-    Ok(home)
-}
-
+/// The deploying user's database under `/var/lib/shipdeck/users/`, with each
+/// folder made private to root on the way.
 fn state_path() -> Result<PathBuf> {
-    let folder = home()?.join(".shipdeck");
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    match builder.create(&folder) {
-        Ok(()) => {}
-        Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
-        Err(err) => return Err(err).context("creating the state directory"),
-    }
-    let metadata = std::fs::symlink_metadata(&folder)?;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        bail!("the state directory must be a directory, not a symbolic link");
-    }
-    Ok(folder.join("state.db"))
+    let operator = crate::owner::operator()?;
+    let path = place::state_file(Path::new(place::SHIPDECK_ROOT), &operator.name)?;
+    let folder = path.parent().context("the state file has no folder")?;
+    let users = folder.parent().context("the user folder has no parent")?;
+    place::private_dir(users)?;
+    place::private_dir(folder)?;
+    Ok(path)
 }
 
 #[cfg(test)]

@@ -6,8 +6,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod health;
+mod host;
+mod release;
+pub use health::*;
+pub use host::*;
+pub use release::*;
+
 /// The agent protocol version this crate speaks.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 /// `agent/hello`: agree on the version before anything else.
 pub const HELLO: &str = "agent/hello";
@@ -37,6 +44,8 @@ pub const SERVER_FACTS: &str = "agent/server_facts";
 /// Read the service's state or change it.
 pub const SERVICE_STATUS: &str = "agent/service_status";
 pub const SERVICE_CONTROL: &str = "agent/service_control";
+pub const SERVICE_LINE: &str = "agent/service_line";
+pub const SERVICE_ENDED: &str = "agent/service_ended";
 /// The releases and backups in the deployment folder.
 pub const RELEASES_LIST: &str = "agent/releases_list";
 /// Link shared folders into a prepared release.
@@ -50,6 +59,12 @@ pub const LOGS_FOLLOW: &str = "agent/logs_follow";
 pub const LOGS_STOP: &str = "agent/logs_stop";
 pub const LOGS_LINE: &str = "agent/logs_line";
 pub const LOGS_ENDED: &str = "agent/logs_ended";
+/// Run one deploy-file command and stream its output.
+pub const RUN_COMMAND: &str = "agent/run_command";
+pub const COMMAND_LINE: &str = "agent/command_line";
+pub const COMMAND_ENDED: &str = "agent/command_ended";
+/// Whether a deploy-file command still holds the project lease.
+pub const COMMAND_LEASE: &str = "agent/command_lease";
 /// Remove unfinished files after the owner approves, or a failed release.
 pub const CLEANUP_WORK: &str = "agent/cleanup_work";
 pub const DISCARD_RELEASE: &str = "agent/discard_release";
@@ -64,6 +79,15 @@ pub const RELEASE_DROP: &str = "agent/release_drop";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ServerFactsRequest {
     pub disk_path: String,
+    /// The account whose login environment and permissions are used.
+    #[serde(default)]
+    pub user: String,
+    /// The service to inspect, when the deployment has a process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<AgentService>,
+    /// Programs to find on the user's PATH; empty asks for the usual tools.
+    #[serde(default)]
+    pub tools: Vec<String>,
 }
 
 /// Current Linux system information; byte counts are in bytes.
@@ -83,6 +107,31 @@ pub struct ServerFacts {
     pub tools: BTreeMap<String, Option<String>>,
     pub notes: Vec<String>,
     pub agent_version: String,
+    /// The glibc version `ldd --version` reports, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glibc: Option<String>,
+    /// Whether the deployment folder exists and the execution user may write it.
+    #[serde(default)]
+    pub dir_exists: bool,
+    #[serde(default)]
+    pub dir_writable: bool,
+    /// Free bytes on the filesystem behind the deployment folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_bytes: Option<u64>,
+    /// The release `current` points to, and its content fingerprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    /// The service's state in systemd's words.
+    #[serde(default)]
+    pub active: String,
+    /// `systemctl is-active` for the service name, whichever manager it uses.
+    #[serde(default)]
+    pub systemd: String,
+    /// `pm2 -v` output when PM2 is the service's manager.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pm2_version: Option<String>,
 }
 
 /// The uploaded bundle and its reuse lists.
@@ -188,92 +237,23 @@ pub enum AgentServiceAction {
 pub struct AgentServiceControl {
     pub service: AgentService,
     pub action: AgentServiceAction,
-}
-
-/// How a release is kept.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentReleaseKind {
-    Open,
-    Compressed,
-}
-
-/// One release on the server, as the agent sees it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct AgentRelease {
-    pub id: String,
-    pub kind: AgentReleaseKind,
-    pub current: bool,
-    pub size_bytes: Option<u64>,
-    /// Whether `backups/<id>.tar.zst` holds it.
-    pub backup: bool,
-    /// The text of `release.json`, when the folder has one.
+    /// When set, output lines arrive as `agent/service_line` with this id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub manifest: Option<String>,
+    pub view: Option<u64>,
 }
 
-/// `agent/releases_list`: one deployment folder.
+/// One output line from a service change asked to stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct AgentReleasesRequest {
-    pub root: String,
+pub struct AgentServiceLine {
+    pub view: u64,
+    pub stream: AgentCommandStream,
+    pub line: String,
 }
 
-/// Every release and backup in one deployment folder.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct AgentReleases {
-    pub current: Option<String>,
-    pub entries: Vec<AgentRelease>,
-}
-
-/// `agent/link_shared`: link service.shared folders into a release.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct AgentLinkShared {
-    pub root: String,
-    pub release: String,
-    /// Relative paths inside the release.
-    pub shared: Vec<String>,
-}
-
-/// One path inside a release.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct AgentReleaseFile {
-    /// Relative to the release, `/`-separated.
-    pub path: String,
-    pub is_dir: bool,
-}
-
-/// What the agent list of release files depends on.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct AgentReleaseFilesRequest {
-    pub root: String,
-    pub release: String,
-}
-
-/// Every path of a release, without following links.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct AgentReleaseFiles {
-    pub files: Vec<AgentReleaseFile>,
-}
-
-/// `agent/backup_create`: pack these paths of a release.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct AgentBackupCreate {
-    pub root: String,
-    pub release: String,
-    pub paths: Vec<String>,
-}
-
-/// The size of the backup that was written.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct AgentBackupCreated {
-    pub bytes: u64,
-}
-
-/// `agent/backup_restore`: unpack a release's backup beside it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct AgentBackupRestore {
-    pub root: String,
-    pub release: String,
+/// Every output line of a streamed service change has been sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentServiceEnded {
+    pub view: u64,
 }
 
 /// `agent/logs_follow`: the service's log, from its last lines.
@@ -281,6 +261,9 @@ pub struct AgentBackupRestore {
 pub struct AgentLogsFollow {
     pub service: AgentService,
     pub lines: u32,
+    /// Follow new lines; false prints the recent lines and ends.
+    #[serde(default = "default_true")]
+    pub follow: bool,
 }
 
 /// The agent's id for one followed log.
@@ -308,6 +291,70 @@ pub struct AgentLogsEnded {
     pub view: u64,
     pub code: Option<u32>,
     pub error: Option<String>,
+}
+
+/// `agent/run_command`: one shell command as the execution user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentRunCommand {
+    /// The deployment folder, which holds the lease file.
+    pub root: String,
+    /// The folder the command runs in, inside `root`.
+    pub dir: String,
+    /// The account the command runs as.
+    pub user: String,
+    /// The shell text from the deploy file.
+    pub command: String,
+    /// The process environment, applied first.
+    #[serde(default)]
+    pub process_env: BTreeMap<String, String>,
+    /// An environment file inside `root`, read without shell expansion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_file: Option<String>,
+    /// The `SHIPDECK_*` variables, applied last.
+    #[serde(default)]
+    pub vars: BTreeMap<String, String>,
+}
+
+/// The agent's id for one running command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentRunView {
+    pub run: u64,
+}
+
+/// Which output stream a command line came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentCommandStream {
+    Stdout,
+    Stderr,
+}
+
+/// One line of a running command's output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentCommandLine {
+    pub run: u64,
+    pub stream: AgentCommandStream,
+    pub line: String,
+}
+
+/// A running command ended, with its exit code or why it failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentCommandEnded {
+    pub run: u64,
+    pub code: Option<u32>,
+    pub error: Option<String>,
+}
+
+/// `agent/command_lease`: one deployment folder's running-command lease.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentCommandLease {
+    pub root: String,
+}
+
+/// Whether a deploy-file command is still running for the folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentCommandLeaseStatus {
+    pub active: bool,
 }
 
 /// Remove exactly these unfinished files, which the owner approved.
@@ -489,6 +536,13 @@ pub struct AgentHello {
     pub protocol: u32,
     /// The engine's version, such as `0.7.1`.
     pub version: String,
+    /// Whether app commands get the login shell's environment.
+    #[serde(default = "default_true")]
+    pub shell_env: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// What `agent/hello` answers.

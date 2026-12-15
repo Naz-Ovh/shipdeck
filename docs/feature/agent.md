@@ -14,31 +14,77 @@ sturdier as typed requests and live events.
 A small program, `shipdeck-agent`, runs on the server while you are connected.
 
 - Preparation happens on the first connection. The account logs in with its
-  supplied SSH credentials and must be root or have password-free sudo for the
-  installer and launch. A service-command-only sudo rule is not enough.
-- The agent is installed at `/opt/shipdeck/agent/v<version>/agent`. Root owns
+  supplied SSH credentials and must be root or have full password-free sudo
+  (`NOPASSWD: ALL`). A sudo rule limited to some commands is not supported.
+- The agent is installed at `/var/lib/shipdeck/agent/v<version>/agent`. Root owns
   the executable and every parent directory. It is started through `sudo`
   with the full path.
 - It opens no port, runs only while the SSH connection is open, and exits when
   the connection ends.
 - The engine and the agent speak the same JSON-RPC as the apps.
-- The agent's major version must match the engine's. A different minor or patch
-  version within the same major is allowed. A newer agent major refuses the
-  connection.
-- If the engine major is newer, older agents are removed and the matching
-  release is installed before the handshake.
+- Compatible means the agent speaks the engine's protocol. For major 0, the
+  version pre-filter compares major.minor, not the major alone. A newer agent
+  major still refuses the connection.
+- Without an explicit binary, an incompatible or missing installed agent gets
+  the matching release (`v<cli version>`) before the handshake. If that release
+  is missing, the connection fails with a message naming both protocols and the
+  fix: set `SHIPDECK_AGENT_BINARY` to a `shipdeck-agent` built from this
+  version.
+- A hello protocol refusal on a reused install is treated as incompatible and
+  triggers exactly one reinstall.
 - Set `SHIPDECK_AGENT_BINARY` to an explicit local Linux binary to use a
-  development build. The upload is copied and checked by root before it runs.
-  It is not a download fallback.
+  development build. It wins over an installed agent: it is uploaded, verified
+  (checksum, version, protocol), installed under
+  `/var/lib/shipdeck/agent/v<its version>/`, and used, even replacing a
+  same-version install that speaks another protocol. The upload is copied and
+  checked by root before it runs. It is not a download fallback.
 
 The gnu build is first, for servers on glibc 2.31 (Ubuntu 20.04) or newer.
 Alpine and older servers get the static musl build. `dist` builds four Linux
 archives; `dist plan` on this tree lists them, and the generated release
 workflow is current.
 
+## Where the agent lives
+
+Everything the agent keeps on a server is in one folder, `/var/lib/shipdeck`:
+
+```
+/var/lib/shipdeck/                 root-owned; only the agent writes here
+├── agent/v<version>/agent         the program, launched by full path
+├── agent/.install.lock            coordinates simultaneous installs
+├── agent.log                      the agent's own errors, written by the agent
+└── users/<ssh user>/state.db      that user's events, folder mode 700
+```
+
+Nothing shipdeck writes lands in the SSH user's home.
+
+Why this folder (decided 2026-11-11):
+
+- **One owner.** The agent runs as root. Its files must be writable by root
+  only. If a normal user owned the folder, a process running as that user could
+  replace `state.db` with a link to a system file, and the root agent would
+  write into it. A root-owned folder written only by the agent rules that out.
+- **One place.** The program, its log and its data sit together, so an admin
+  finds, checks and removes shipdeck in one step.
+- **The standard spot.** `/var/lib/<app>` is where Linux keeps data a program
+  changes as it runs (FHS). `/usr` is for package-manager files and is
+  read-only on some systems.
+- **Per-user events.** `users/<ssh user>/` keeps each user's history apart,
+  as the home folder did before.
+- **The agent writes its own log.** Before, the SSH user's shell opened the
+  log, so the log had to be in a folder that user could write.
+
+The cost we accepted: a server that mounts `/var` with `noexec` cannot run the
+agent from here. The install then fails, and the agent does not start. Such a
+server needs `/var` mounted without `noexec`.
+
+Before this, the program was in `/opt/shipdeck/agent`, and the events and log
+were in `~/.shipdeck/state.db` and `~/.shipdeck-agent.log`. Shipdeck does not
+move old events to the new place.
+
 ## Installation
 
-The engine lists valid installations under `/opt/shipdeck/agent`. A directory
+The engine lists valid installations under `/var/lib/shipdeck/agent`. A directory
 counts only when its executable and every parent are root-owned, not writable
 by other users, and the binary reports the version in the directory name.
 
@@ -53,33 +99,37 @@ connections coordinate through the lock; the second reuses the first result.
 
 ## What the agent does
 
-All of these are typed requests; no request carries a shell line.
+All of these are typed requests; only `agent/run_command` carries shell text, for deploy-file `server:` commands.
 
 | Area | Operation |
 | --- | --- |
 | Files | Hash live-release files for reuse, prepare project folders, switch `current` atomically. |
 | Upload | Reserve a one-use ticket, receive a bundle on a second SSH channel, check length and SHA-256, keep partial files. |
 | Unpack | Extract tar/zstd with path, symlink, mode, entry and byte limits; copy unchanged files; verify every file against the receipt; keep staging on mismatch. |
-| Shared | Link `service.shared` folders into a release, creating each in `shared/` the first time. |
+| Shared | Link the `shared` folders into a release, creating each in `shared/` the first time. |
 | Backups | Pack selected release paths natively into `backups/<id>.tar.zst`, restore one, list the paths. |
 | Releases | List open releases and backups, read a release folder or its backup, read one file, drop one release or backup. |
 | Services | Read systemd/PM2 state, stop, start and restart. Systemd runs as root. PM2 runs as the service user. |
 | Logs | Follow journal or PM2 output and send each line as a notification; stop on request. |
 | Locks | Hold one project lock per SSH session with an OS file lock and a private token. |
-| Events | Append numbered events to the SSH user's `~/.shipdeck/state.db`; read a page after a cursor, or a project's newest page. |
+| Events | Append numbered events to the SSH user's `/var/lib/shipdeck/users/<user>/state.db`; read a page after a cursor, or a project's newest page. |
 | Cleanup | Remove exactly the paths `work/get` reported, only after the user approves them. |
-| Setup | Guided one-time preparation: packages, project folder, and a checked sudoers rule. It is optional and no longer required for the agent. |
+| Commands | Run `server:` commands from the deploy file in the user's login environment, streaming output and holding the command lease. |
+| Health and host | Fetch health URLs and probe services as the execution user; create the app folder, install systemd units, retire old processes and read static status. |
+| Facts | Read server facts and tool paths from the login environment. |
 
-The engine still contains the older SSH command paths, but a connection now
-fails when agent preparation fails. A plain SSH connection is not used to bypass
-an incompatible or broken agent.
+Every server step is an agent request. The engine opens SSH only to install,
+start and stream to the agent, and a connection fails when agent preparation
+fails. A plain SSH connection is not used to bypass an incompatible or broken
+agent.
 
 ## Safety rules
 
 Remote code execution is the risk to design out, not a feature to add.
 
-- There is no generic "run this string" request. The agent accepts typed
-  operations only.
+- The agent accepts typed operations only. The one request with shell text is
+  `agent/run_command`, for the shell-by-design `server:` commands in a deploy
+  file.
 - Every value is checked before it reaches a path or a command: names, ports,
   domains, service names.
 - Paths stay under a fixed root. `..`, absolute escapes and symlink escapes are
@@ -91,11 +141,11 @@ Remote code execution is the risk to design out, not a feature to add.
   users are preserved.
 - App archives must remain inside their intended release. The agent keeps the
   path, archive, symlink, mode, entry and size checks under root.
-- `shipdeck.yaml` server commands remain the one shell exception, because their
-  contract is a shell line. They run as the deploy user.
-- Guided setup offers full sudo or only the commands shipdeck runs. It never
-  widens access without that explicit choice. The sudo password travels on
-  stdin and is never saved.
+- Your server commands from the deploy file remain the one shell exception,
+  because their contract is a shell line. They run as the deploy user through
+  `agent/run_command` in that user's login environment.
+- shipdeck never asks for a sudo password and never changes the server's sudo
+  rules. The account must already be root or have password-free sudo.
 - An interrupted upload is bounded: a dead receiver cannot make the engine wait
   forever.
 - Interrupted files stay until the user runs `shipdeck work --cleanup` or the
@@ -110,14 +160,14 @@ to run unless the same connection holds the lock.
 
 An upload ticket is tied to the lock token. The receiver refuses it when the
 lock is free or belongs to another operation, and re-checks while bytes arrive.
-Every `shipdeck.yaml` server command writes `.shipdeck.command` with its shell
+Every server command from the deploy file writes `.shipdeck.command` with its shell
 PID and a token. A new operation refuses while that command is alive, so an
 agent disconnect cannot let a second deploy overlap a command that is still
 running. A stale lease is removed after its process is gone.
 
 ## Events and reconnect
 
-The SSH user's `~/.shipdeck/state.db` stores numbered events: build, pack,
+Each SSH user's `/var/lib/shipdeck/users/<user>/state.db` stores numbered events: build, pack,
 upload start/verify, unpack start/verify, setup, backup, switch start/complete,
 service restart, health, and the final outcome, plus rollback events.
 `shipdeck events` prints them and supports `--after` for a cursor; the TUI shows
@@ -126,8 +176,11 @@ the newest ones with `work`.
 A dropped connection during preparation leaves the live release unchanged. A
 dropped connection during activation is reported as a failure, never as
 success. On reconnect, `shipdeck work` shows the actual `current`, the service
-state, unfinished paths, and a warning when the last activation event was a
-switch or restart with no health pass after it. It does not guess.
+state, unfinished paths, and a warning when a switch is still unconfirmed. A
+passed health step records `health_passed`, and `deploy_completed`,
+`rollback_completed` and `activation_verified` also confirm a switch. The next
+deploy checks an unconfirmed release once and clears the warning only when it
+is live, active and healthy. It does not guess.
 
 ## Steps
 
@@ -138,7 +191,7 @@ switch or restart with no health pass after it. It does not guess.
 | p3a3 | Files, natively | built |
 | p3a4 | Final activation and interrupted-work inspection | built |
 | p3b1 | `state.db`: every event, numbered | built |
-| p3c1 | Guided setup from the app | built |
+| p3c1 | Guided setup from the app | removed on 2026-11-12 |
 | p3c2 | Server facts in CLI and TUI | built |
 | p3d1 | Agent root access and execution identity | built |
 
@@ -146,22 +199,21 @@ switch or restart with no health pass after it. It does not guess.
 
 - Workspace formatting, compilation, strict pedantic/performance Clippy, and all
   tests pass.
-- Podman: first agent install with no installation, reconnection, same-major
-  `0.6.9`, newer-major refusal, older-directory cleanup, two simultaneous
-  installs, interrupted download, bad checksum, wrong binary version, failed
-  handshake, root ownership, replacement attempts by ordinary users, development
-  upload, missing sudo, PM2 deploy, systemd deploy, a setup command running as
-  `shipdeploy`, and non-interactive CLI use.
-- The CLI-major-greater decision and its cleanup are covered by unit tests.
+- Podman (2026-11-08): first agent install with no installation, reconnection,
+  reuse of a compatible install, newer-major refusal, older-directory cleanup,
+  two simultaneous installs, interrupted download, bad checksum, wrong binary
+  version, failed handshake, root ownership, replacement attempts by ordinary
+  users, development upload, missing sudo, PM2 deploy, systemd deploy, a setup
+  command running as `shipdeploy`, and non-interactive CLI use. This predates
+  the 2026-12-16 compatibility rule, which needs its own Podman coverage.
 - Earlier Podman coverage still applies: repeat deploys, rollback, shared data,
   unchanged detection, native release reads, service controls, live logs,
   approved cleanup, and reconnect inspection.
 
 ## Open points
 
-- **Plain SSH path.** It is no longer used to bypass an agent failure. The old
-  code remains for the legacy internal paths but a connection requires the
-  agent.
+- **Plain SSH path.** It is gone. Every connection requires the agent; the
+  engine does not keep an SSH command fallback.
 - **32-bit ARM.** No release build yet. The engine names the CPU and stops
   instead of installing a binary that cannot run.
 - **Releases.** The agent artifacts must be in the release that carries this

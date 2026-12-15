@@ -1,10 +1,24 @@
-use std::fmt::Write as _;
-
 use super::*;
 
 /// `day` doubles as the build day, so a higher number is newer.
 fn id(day: u32) -> String {
     format!("v0.1.{day}-abc{day:04}-202610{day:02}.120000")
+}
+
+fn entry(day: u32, kind: Kind, backup: bool, current: bool) -> ReleaseEntry {
+    let id = id(day);
+    ReleaseEntry {
+        name: ReleaseName::parse(&id),
+        id,
+        kind,
+        current,
+        size_bytes: Some(match kind {
+            Kind::Open => 100 * 1024,
+            Kind::Compressed => 40 * 1024,
+        }),
+        backup,
+        manifest: None,
+    }
 }
 
 /// `open` days have a folder and a backup; `backups`
@@ -21,56 +35,23 @@ fn listing_of(
     current: Option<u32>,
     without_backup: &[u32],
 ) -> Listing {
-    let mut text = String::new();
-    if let Some(day) = current {
-        let _ = writeln!(text, "current\treleases/{}", id(day));
-    }
+    let mut entries = Vec::new();
     for day in open {
-        let _ = writeln!(text, "open\t{}\t100\t", id(*day));
-        if !without_backup.contains(day) {
-            let _ = writeln!(text, "backup\t{}\t4", id(*day));
-        }
+        let backup = !without_backup.contains(day);
+        entries.push(entry(*day, Kind::Open, backup, current == Some(*day)));
     }
     for day in backups {
-        let _ = writeln!(text, "backup\t{}\t40", id(*day));
+        entries.push(entry(*day, Kind::Compressed, true, false));
     }
-    parse_listing(&text)
+    by_newest(&mut entries);
+    Listing {
+        current: current.map(id),
+        entries,
+    }
 }
 
 fn keep(open: usize, compressed: usize) -> Keep {
     Keep { open, compressed }
-}
-
-#[test]
-fn parses_and_sorts_newest_first() {
-    let listing = listing(&[3, 10, 7], &[1], Some(7));
-    let ids: Vec<_> = listing.entries.iter().map(|e| e.id.clone()).collect();
-    assert_eq!(ids, [id(10), id(7), id(3), id(1)]);
-    assert_eq!(listing.current, Some(id(7)));
-    assert!(listing.entries[1].current);
-    assert_eq!(listing.entries[0].size_bytes, Some(100 * 1024));
-    assert!(listing.entries[0].backup);
-    assert_eq!(listing.entries[3].kind, Kind::Compressed);
-    assert_eq!(listing.entries[3].size_bytes, Some(40 * 1024));
-}
-
-#[test]
-fn reads_release_json() {
-    let json = r#"{  "id": "x",  "version": "0.1.3",  "git": "abc0003",  "dirty": false,  "built_at": "t",  "deployed_by": "me"}"#;
-    let listing = parse_listing(&format!("open\t{}\t5\t{json}\n", id(3)));
-    assert_eq!(
-        listing.entries[0].manifest.as_ref().unwrap().deployed_by,
-        "me"
-    );
-}
-
-#[test]
-fn ignores_unsafe_and_foreign_names() {
-    let listing = parse_listing("open\tbad;name\t1\t\nopen\tmy-notes\t1\t\n");
-    assert_eq!(listing.entries.len(), 1);
-    assert_eq!(listing.entries[0].id, "my-notes");
-    assert!(listing.entries[0].name.is_none());
-    assert!(plan_rotation(&listing, keep(1, 0)).is_empty());
 }
 
 #[test]

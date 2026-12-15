@@ -3,6 +3,8 @@
 
 mod binary;
 mod development;
+mod health_ops;
+mod host_ops;
 mod install;
 mod layout;
 mod lock;
@@ -13,5 +15,5 @@ mod version;
 
 pub use binary::target_for;
 pub use lock::ProjectGuard;
-pub use ops::AgentLogEvent;
+pub use ops::{AgentCommandEvent, AgentLogEvent};
 pub use session::Agent;

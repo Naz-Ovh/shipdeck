@@ -23,10 +23,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         return;
     };
     let deployable = &deployables[view.deployable];
-    let config = &deployable.config;
-    let block = theme::panel(format!("Releases · {}", config.name), true).title(
+    let block = theme::panel(format!("Releases · {}", deployable.name()), true).title(
         Line::from(Span::styled(
-            format!(" {}:{} ", deployable.endpoint.label(), config.service.dir),
+            format!(" {}:{} ", deployable.endpoint.label(), deployable.dir()),
             theme::muted(),
         ))
         .right_aligned(),
@@ -109,13 +108,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     }
 
     let selected = view.table.selected().and_then(|i| listing.entries.get(i));
-    detail(
-        frame,
-        detail_area,
-        listing,
-        selected,
-        config.pipeline.backup.keep,
-    );
+    detail(frame, detail_area, listing, selected, deployable.keep());
 }
 
 fn row(entry: &ReleaseEntry) -> Row<'static> {
@@ -131,7 +124,7 @@ fn row(entry: &ReleaseEntry) -> Row<'static> {
         ),
         None => ("–".into(), "–".into(), "–".into()),
     };
-    let size = entry.size_bytes.map(human::bytes).unwrap_or_default();
+    let size = entry.size_bytes.map_or_else(String::new, human::bytes);
     let place = match (entry.current, entry.kind, entry.name.is_some()) {
         (true, _, _) => theme::badge("LIVE", OK),
         (_, _, false) => Span::styled("not ours", theme::faint()),
@@ -162,8 +155,7 @@ fn row(entry: &ReleaseEntry) -> Row<'static> {
             entry
                 .manifest
                 .as_ref()
-                .map(|m| m.deployed_by.clone())
-                .unwrap_or_default(),
+                .map_or_else(String::new, |m| m.deployed_by.clone()),
             theme::muted(),
         )),
     ])

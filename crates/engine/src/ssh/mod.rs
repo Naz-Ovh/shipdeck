@@ -4,37 +4,36 @@
 mod endpoint;
 mod handler;
 mod login;
-mod shell_env;
+mod pool;
+mod splitter;
 pub mod ssh_config;
 
 pub use endpoint::Endpoint;
 pub use login::{Login, PASSPHRASE_ENV, Question};
-pub use shell_env::ShellEnv;
+pub use pool::Pool;
+use splitter::Lines;
 
-use std::collections::HashMap;
-use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use russh::client::{self, Handle};
+use russh::client::Handle;
 use russh::{ChannelMsg, Disconnect};
 use russh_sftp::client::SftpSession;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::sync::mpsc::UnboundedSender;
 
 use handler::Client;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-const UPLOAD_CHUNK: usize = 256 * 1024;
+pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const UPLOAD_CHUNK: usize = 256 * 1024;
 /// A raw command, such as an agent probe, gets this long.
-const RAW_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const RAW_TIMEOUT: Duration = Duration::from_secs(15);
 /// Starting the agent's two-way channel gets this long.
-const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 /// The whole mandatory agent preparation, download included.
-const AGENT_START_TIMEOUT: Duration = Duration::from_secs(180);
+pub(super) const AGENT_START_TIMEOUT: Duration = Duration::from_secs(180);
 /// How long a timed-out remote command gets between TERM and KILL.
-const TIMEOUT_GRACE: Duration = Duration::from_secs(3);
+pub(super) const TIMEOUT_GRACE: Duration = Duration::from_secs(3);
 
 /// Closes its channel when dropped. This is only a backstop: a channel close
 /// does not stop a non-PTY process, so limited commands also carry a remote
@@ -113,10 +112,8 @@ pub struct Session {
     pub label: String,
     /// Who it is logged in as.
     pub user: String,
-    /// Whether scripts get the login shell's environment.
-    pub shell_env: ShellEnv,
-    /// The login shell's exported variables, run before every script.
-    prelude: String,
+    /// Whether app commands get the login shell's environment.
+    pub shell_env: bool,
     /// The agent for this server, or `None` when it could not start.
     agent: Mutex<Option<Arc<crate::agent::Agent>>>,
 }
@@ -127,18 +124,7 @@ impl Session {
         self.handle.is_closed()
     }
 
-    /// Runs a POSIX `sh` script and collects its output.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the channel cannot be opened, the command cannot start,
-    /// it is killed by a signal, or the connection closes before an exit
-    /// status arrives.
-    pub async fn exec(&self, script: &str) -> Result<Output> {
-        self.exec_with(script, |_, _| {}).await
-    }
-
-    /// Runs a POSIX `sh` script without the login shell's environment.
+    /// Runs a POSIX `sh` script without a login shell environment.
     /// Output that must stay clean, such as the agent's protocol channel,
     /// uses this: a startup file that prints would corrupt it.
     ///
@@ -151,9 +137,9 @@ impl Session {
         self.exec_raw_within(script, RAW_TIMEOUT).await
     }
 
-    /// Runs a POSIX `sh` script without the login shell's environment. On
-    /// the server, `timeout` stops the script and its children at `limit`;
-    /// the channel close is only the backstop after the grace period.
+    /// Runs a POSIX `sh` script without a login shell environment. On the
+    /// server, `timeout` stops the script and its children at `limit`; the
+    /// channel close is only the backstop after the grace period.
     ///
     /// # Errors
     ///
@@ -166,7 +152,6 @@ impl Session {
             .run_within(
                 &command,
                 Some(limit + TIMEOUT_GRACE + Duration::from_secs(2)),
-                None,
                 |_, _| {},
             )
             .await?;
@@ -213,72 +198,12 @@ impl Session {
         Ok(channel.into_stream())
     }
 
-    /// Runs a POSIX `sh` script, handing each output line to `on_line` as it
-    /// arrives. The script goes through `sh -c` so the login shell (bash,
-    /// zsh, fish, ...) does not matter, after the login shell's environment
-    /// (see [`ShellEnv`]).
-    ///
-    /// # Errors
-    ///
-    /// Fails when the channel cannot be opened, the command cannot start,
-    /// it is killed by a signal, or the connection closes before an exit
-    /// status arrives.
-    pub async fn exec_with(
-        &self,
-        script: &str,
-        on_line: impl FnMut(Stream, &str),
-    ) -> Result<Output> {
-        let script = format!("{}{script}", self.prelude);
-        self.run(&format!("sh -c {}", sh_quote(&script)), on_line)
-            .await
-    }
-
-    /// Captures the login shell's environment for every script after.
-    async fn load_shell_env(&mut self) {
-        let capture = format!("sh -c {}", sh_quote(shell_env::CAPTURE));
-        let found =
-            match tokio::time::timeout(shell_env::TIMEOUT, self.run(&capture, |_, _| {})).await {
-                Err(_) => Err(format!(
-                    "the login shell's startup files took more than {}s",
-                    shell_env::TIMEOUT.as_secs()
-                )),
-                Ok(Err(err)) => Err(format!("{err:#}")),
-                Ok(Ok(out)) => shell_env::prelude(out.code, &out.stdout),
-            };
-        match found {
-            Ok(prelude) => {
-                self.prelude = prelude;
-                self.shell_env = ShellEnv::Loaded;
-            }
-            Err(why) => self.shell_env = ShellEnv::Failed(why),
-        }
-    }
-
-    async fn run(&self, command: &str, on_line: impl FnMut(Stream, &str)) -> Result<Output> {
-        self.run_within(command, None, None, on_line).await
-    }
-
-    /// Runs one command and writes `input` to its stdin, for a password
-    /// that must not appear in the command line.
-    ///
-    /// # Errors
-    /// Fails like [`Session::exec`], or when stdin cannot be written.
-    pub async fn exec_input(
-        &self,
-        script: &str,
-        input: Option<&[u8]>,
-        on_line: impl FnMut(Stream, &str),
-    ) -> Result<Output> {
-        self.run_within(script, None, input, on_line).await
-    }
-
     /// Runs one command, optionally stopping at `limit`. The channel closes
     /// on the way out, so a timed-out command leaves nothing running.
     async fn run_within(
         &self,
         command: &str,
         limit: Option<Duration>,
-        input: Option<&[u8]>,
         mut on_line: impl FnMut(Stream, &str),
     ) -> Result<Output> {
         let channel = self
@@ -295,12 +220,6 @@ impl Session {
                 .exec(true, command)
                 .await
                 .context("starting the remote command")?;
-            if let Some(input) = input {
-                channel
-                    .data(input)
-                    .await
-                    .context("writing to the remote command")?;
-            }
             channel
                 .eof()
                 .await
@@ -350,59 +269,6 @@ impl Session {
             stdout: out.text(),
             stderr: err.text(),
         })
-    }
-
-    /// Runs a POSIX `sh` script on a terminal, as `ssh -t` does, handing
-    /// each output line to `on_line` until the script ends or `stop`
-    /// resolves. Stopping closes the channel, so the terminal hangs up and
-    /// what the script runs ends with it. The terminal is `dumb`, so
-    /// programs print no colours, and stderr comes through with stdout.
-    /// Returns the exit code when the script ended on its own.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the terminal cannot be requested or the command started.
-    pub async fn follow(
-        &self,
-        script: &str,
-        mut on_line: impl FnMut(&str),
-        stop: impl Future<Output = ()>,
-    ) -> Result<Option<u32>> {
-        let mut channel = self
-            .handle
-            .channel_open_session()
-            .await
-            .with_context(|| format!("opening a channel to {}", self.label))?;
-        channel
-            .request_pty(false, "dumb", 200, 50, 0, 0, &[])
-            .await
-            .context("asking for a terminal")?;
-        let script = format!("{}{script}", self.prelude);
-        channel
-            .exec(true, format!("sh -c {}", sh_quote(&script)))
-            .await
-            .context("starting the remote command")?;
-        let mut lines = Splitter::default();
-        let mut code = None;
-        tokio::pin!(stop);
-        loop {
-            tokio::select! {
-                msg = channel.wait() => match msg {
-                    Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
-                        lines.feed(&data, &mut on_line);
-                    }
-                    Some(ChannelMsg::ExitStatus { exit_status }) => code = Some(exit_status),
-                    Some(ChannelMsg::Close) | None => break,
-                    Some(_) => {}
-                },
-                () = &mut stop => {
-                    let _ = channel.close().await;
-                    return Ok(None);
-                }
-            }
-        }
-        lines.flush(&mut on_line);
-        Ok(code)
     }
 
     /// Writes `data` to `remote_path`, over SFTP when the server offers it
@@ -500,14 +366,26 @@ impl Session {
     /// Fails when the account lacks sudo, a newer agent major is installed,
     /// installation or verification fails, or the agent does not answer.
     pub async fn start_agent(&self) -> Result<()> {
-        let started = tokio::time::timeout(AGENT_START_TIMEOUT, crate::agent::Agent::start(self))
-            .await
-            .map_err(|_| {
-                anyhow!(
-                    "the agent did not start within {}s",
-                    AGENT_START_TIMEOUT.as_secs()
-                )
-            })??;
+        self.start_agent_with(&|_| {}, &|_, _| {}).await
+    }
+
+    /// Prepares the agent, naming each phase to `status`.
+    async fn start_agent_with(
+        &self,
+        status: &(dyn Fn(&str) + Sync),
+        bytes: &(dyn Fn(u64, u64) + Sync),
+    ) -> Result<()> {
+        let started = tokio::time::timeout(
+            AGENT_START_TIMEOUT,
+            crate::agent::Agent::start(self, status, bytes),
+        )
+        .await
+        .map_err(|_| {
+            anyhow!(
+                "the agent did not start within {}s",
+                AGENT_START_TIMEOUT.as_secs()
+            )
+        })??;
         *self
             .agent
             .lock()
@@ -537,212 +415,6 @@ impl Session {
             .handle
             .disconnect(Disconnect::ByApplication, "bye", "en")
             .await;
-    }
-}
-
-/// One target's session, or `None` until the first connect. The async lock
-/// makes a second caller wait for the first connection instead of opening another.
-type Slot = Arc<tokio::sync::Mutex<Option<Arc<Session>>>>;
-
-/// Opens sessions on demand and keeps them for the rest of the run.
-pub struct Pool {
-    login: Login,
-    asker: UnboundedSender<Question>,
-    secrets: Arc<login::Secrets>,
-    slots: Mutex<HashMap<Endpoint, Slot>>,
-    /// False with `--no-shell-env`, whatever `ssh.shell_env` says.
-    shell_env: bool,
-}
-
-impl Pool {
-    #[must_use]
-    pub fn new(login: Login, asker: UnboundedSender<Question>) -> Self {
-        Self {
-            login,
-            asker,
-            secrets: Arc::default(),
-            slots: Mutex::default(),
-            shell_env: true,
-        }
-    }
-
-    /// Runs commands without the login shell's environment on every server.
-    #[must_use]
-    pub fn without_shell_env(mut self) -> Self {
-        self.shell_env = false;
-        self
-    }
-
-    /// Unlocks an encrypted key with `passphrase` instead of asking.
-    #[must_use]
-    pub fn with_passphrase(self, passphrase: Option<String>) -> Self {
-        if let Some(passphrase) = passphrase {
-            self.secrets.give_passphrase(&passphrase);
-        }
-        self
-    }
-
-    pub fn login(&self) -> &Login {
-        &self.login
-    }
-
-    /// The open session for `target`, connecting first if needed. Two callers
-    /// for the same target share one connection attempt.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the server cannot be reached or the login is refused.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the pool's slot lock is poisoned.
-    pub async fn get(&self, target: &Endpoint) -> Result<Arc<Session>> {
-        let slot = {
-            let mut slots = self.slots.lock().expect("pool lock");
-            slots.entry(target.clone()).or_default().clone()
-        };
-        let mut slot = slot.lock().await;
-        if let Some(session) = slot.as_ref()
-            && !session.is_closed()
-        {
-            return Ok(session.clone());
-        }
-        let session = Arc::new(self.connect(target).await?);
-        *slot = Some(session.clone());
-        Ok(session)
-    }
-
-    async fn connect(&self, target: &Endpoint) -> Result<Session> {
-        let label = target.label();
-        // Errors name the alias and the address it stands for.
-        let place = if target.is_alias() {
-            format!("{label} ({})", target.address())
-        } else {
-            label.clone()
-        };
-        let config = Arc::new(client::Config {
-            keepalive_interval: Some(Duration::from_secs(15)),
-            keepalive_max: 4,
-            ..Default::default()
-        });
-        let client = Client::new(target.host.clone(), target.port, self.asker.clone());
-        let rejected = client.rejection();
-        let connecting = client::connect(config, (target.host.as_str(), target.port), client);
-        let mut handle = match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
-            Err(_) => bail!(
-                "connecting to {place} timed out after {}s",
-                CONNECT_TIMEOUT.as_secs()
-            ),
-            Ok(Err(err)) => {
-                if let Some(reason) = rejected.lock().expect("rejection lock").take() {
-                    bail!("{reason}");
-                }
-                return Err(anyhow!(err).context(format!("connecting to {place}")));
-            }
-            Ok(Ok(handle)) => handle,
-        };
-        login::authenticate(&mut handle, target, &self.login, &self.asker, &self.secrets).await?;
-        let mut session = Session {
-            handle,
-            label,
-            user: target.user.clone(),
-            shell_env: ShellEnv::Off,
-            prelude: String::new(),
-            agent: Mutex::new(None),
-        };
-        if self.shell_env && target.shell_env {
-            session.load_shell_env().await;
-        }
-        session
-            .start_agent()
-            .await
-            .context("preparing the shipdeck agent")?;
-        Ok(session)
-    }
-
-    /// Closes the session for `target`, if one is open; the next `get`
-    /// connects again.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the pool's slot lock is poisoned.
-    pub async fn close(&self, target: &Endpoint) {
-        let slot = self.slots.lock().expect("pool lock").get(target).cloned();
-        if let Some(slot) = slot
-            && let Some(session) = slot.lock().await.take()
-        {
-            session.close().await;
-        }
-    }
-
-    /// Closes every open session; the next `get` connects again.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the pool's slot lock is poisoned.
-    pub async fn close_all(&self) {
-        let slots: Vec<_> = self
-            .slots
-            .lock()
-            .expect("pool lock")
-            .values()
-            .cloned()
-            .collect();
-        for slot in slots {
-            if let Some(session) = slot.lock().await.take() {
-                session.close().await;
-            }
-        }
-    }
-}
-
-/// Splits a byte stream into lines.
-#[derive(Default)]
-struct Splitter {
-    partial: Vec<u8>,
-}
-
-impl Splitter {
-    fn feed(&mut self, bytes: &[u8], mut emit: impl FnMut(&str)) {
-        for &byte in bytes {
-            if byte == b'\n' {
-                emit(String::from_utf8_lossy(&self.partial).trim_end());
-                self.partial.clear();
-            } else {
-                self.partial.push(byte);
-            }
-        }
-    }
-
-    fn flush(&mut self, mut emit: impl FnMut(&str)) {
-        if !self.partial.is_empty() {
-            emit(String::from_utf8_lossy(&self.partial).trim_end());
-            self.partial.clear();
-        }
-    }
-}
-
-/// Splits a byte stream into lines, keeping the whole text too.
-#[derive(Default)]
-struct Lines {
-    split: Splitter,
-    /// Every byte, decoded once at the end: a packet can end inside a
-    /// character.
-    all: Vec<u8>,
-}
-
-impl Lines {
-    fn feed(&mut self, bytes: &[u8], emit: impl FnMut(&str)) {
-        self.all.extend_from_slice(bytes);
-        self.split.feed(bytes, emit);
-    }
-
-    fn flush(&mut self, emit: impl FnMut(&str)) {
-        self.split.flush(emit);
-    }
-
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.all).into_owned()
     }
 }
 

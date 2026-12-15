@@ -17,8 +17,12 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let mut connection = Connection::start(read, write);
-    let mut locks = crate::locks::ProjectLocks::default();
-    let logs = crate::logs::Logs::default();
+    let mut state = State {
+        locks: crate::locks::ProjectLocks::default(),
+        logs: crate::logs::Logs::default(),
+        commands: crate::run_command::RunCommands::default(),
+        login_env: crate::login_env::LoginEnv::default(),
+    };
     let mut pending = VecDeque::new();
     loop {
         let incoming = match pending.pop_front() {
@@ -36,8 +40,7 @@ where
             } => {
                 if dispatch(
                     &mut connection,
-                    &mut locks,
-                    &logs,
+                    &mut state,
                     &mut pending,
                     id,
                     &method,
@@ -67,18 +70,24 @@ where
     Ok(())
 }
 
+pub(crate) struct State {
+    pub(crate) locks: crate::locks::ProjectLocks,
+    pub(crate) logs: crate::logs::Logs,
+    pub(crate) commands: crate::run_command::RunCommands,
+    pub(crate) login_env: crate::login_env::LoginEnv,
+}
+
 /// Cancels a running request if the control input closes.
 async fn dispatch(
     connection: &mut Connection,
-    locks: &mut crate::locks::ProjectLocks,
-    logs: &crate::logs::Logs,
+    state: &mut State,
     pending: &mut VecDeque<Incoming>,
     id: shipdeck_protocol::wire::Id,
     method: &str,
     params: serde_json::Value,
 ) -> Result<bool> {
     let handle = connection.handle();
-    let work = crate::dispatch::request(&handle, locks, logs, id, method, params);
+    let work = crate::dispatch::request(&handle, state, id, method, params);
     tokio::pin!(work);
     loop {
         tokio::select! {

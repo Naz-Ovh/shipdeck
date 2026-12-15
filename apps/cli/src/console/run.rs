@@ -1,8 +1,9 @@
 //! One command run against the engine: what it asks, and what it says.
 
 use std::future::Future;
+use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use shipdeck_protocol::connection::{Connection, Error, Handle, Incoming};
 use shipdeck_protocol::message::agent::ServerFacts;
@@ -12,8 +13,7 @@ use shipdeck_protocol::message::event::Event;
 use shipdeck_protocol::message::method;
 use shipdeck_protocol::message::request::{
     DeployStart, EventsRead, EventsReadResult, OperationStarted, ReleasesList, ReleasesListResult,
-    RollbackStart, ServerInfoGet, ServerSetup, SetupAccess, SetupReport, WorkCleanup,
-    WorkCleanupResult, WorkGet, WorkReport,
+    RollbackStart, ServerInfoGet, WorkCleanup, WorkCleanupResult, WorkGet, WorkReport,
 };
 use shipdeck_protocol::wire::Id;
 
@@ -32,8 +32,9 @@ pub(crate) struct Choices {
     pub(crate) trust_new_host: bool,
     /// Deploy a release the live one already holds.
     pub(crate) allow_unchanged: bool,
-    /// What a failure after the switch does; overrides `pipeline.failed`.
-    pub(crate) on_failure: OnFailure,
+    /// What a failure after the switch does; `None` leaves it to the deploy
+    /// file's `release.steps.rollback.mode`.
+    pub(crate) on_failure: Option<OnFailure>,
 }
 
 /// A run against the engine: one command, one folder, no questions.
@@ -67,7 +68,7 @@ impl Console {
             self.heading("deploy", project);
             let asked = DeployStart {
                 deployable: project.slug.clone(),
-                on_failure: Some(self.choices.on_failure),
+                on_failure: self.choices.on_failure,
             };
             let started = match self
                 .connection
@@ -312,45 +313,6 @@ impl Console {
         }
     }
 
-    /// Prepares a server once, through guided setup.
-    pub async fn setup(
-        &mut self,
-        projects: &[DeployableInfo],
-        name: &str,
-        access: SetupAccess,
-        sudo_password: Option<String>,
-    ) -> ExitCode {
-        let project = match find(projects, name) {
-            Ok(found) => found,
-            Err(err) => return self.fail(&err),
-        };
-        let handle = self.connection.handle();
-        let asked = ServerSetup {
-            deployable: project.slug.clone(),
-            access,
-            sudo_password,
-        };
-        match self
-            .settle(handle.request::<_, SetupReport>(method::SERVER_SETUP, &asked))
-            .await
-        {
-            Ok(report) => {
-                println!("System: {}", report.os);
-                println!("User: {}", report.user);
-                println!("Folder: {}", report.dir);
-                println!("Access: {}", report.access);
-                if !report.installed.is_empty() {
-                    println!("Installed: {}", report.installed.join(", "));
-                }
-                for note in report.notes {
-                    eprintln!("{note}");
-                }
-                ExitCode::SUCCESS
-            }
-            Err(err) => self.fail(&err.reason()),
-        }
-    }
-
     /// Waits for one typed request, answering login questions meanwhile.
     async fn settle<F, T>(&mut self, request: F) -> Result<T, Error>
     where
@@ -381,14 +343,23 @@ impl Console {
         let choices = self.choices;
         let handle = self.connection.handle();
         let mut lines = Lines::new(steps, paint, Instant::now());
+        let mut live = Live::new();
         let started = Instant::now();
         let mut interrupted = false;
         let ctrl_c = tokio::signal::ctrl_c();
         tokio::pin!(ctrl_c);
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
+                _ = tick.tick() => {
+                    if let Some(line) = lines.heartbeat(Instant::now()) {
+                        live.progress(&line);
+                    }
+                }
                 incoming = self.connection.recv() => match incoming {
                     Some(Incoming::Event(Event::Finished(finished))) => {
+                        live.clear();
                         eprintln!(
                             "{}",
                             summary(paint, &project.name, &finished.outcome, started.elapsed())
@@ -396,22 +367,30 @@ impl Console {
                         return exit_code(&finished.outcome);
                     }
                     Some(Incoming::Event(event)) => {
+                        let progress = matches!(event, Event::Progress(_));
                         if let Some(line) = lines.line(event, Instant::now()) {
-                            eprintln!("{line}");
+                            if progress {
+                                live.progress(&line);
+                            } else {
+                                live.line(&line);
+                            }
                         }
                     }
                     Some(Incoming::Ask { id, ask }) => {
+                        live.clear();
                         answer(&handle, paint, choices, id, ask);
                     }
                     // The engine asks nothing this version does not know, and
                     // sends no notification these commands read.
                     Some(Incoming::Other { .. } | Incoming::Malformed { .. }) => {}
                     None => {
+                        live.clear();
                         eprintln!("{}", paint.error("✘ the operation stopped without a result"));
                         return 1;
                     }
                 },
                 _ = &mut ctrl_c => {
+                    live.clear();
                     if interrupted {
                         eprintln!("{}", paint.error("✘ stopped"));
                         return INTERRUPTED;
@@ -440,11 +419,60 @@ impl Console {
                 project.dir
             ))
         );
+        if !project.ssh_from.is_empty() {
+            eprintln!(
+                "{}",
+                self.paint
+                    .warn(&format!("  {}", project.ssh_from.join(", ")))
+            );
+        }
     }
 
     fn fail(&self, error: &str) -> ExitCode {
         eprintln!("{}", self.paint.error(&format!("✘ {error}")));
         ExitCode::FAILURE
+    }
+}
+
+/// stderr while a deploy runs: one progress line on a terminal, plain rows otherwise.
+struct Live {
+    terminal: bool,
+    showing: bool,
+}
+
+impl Live {
+    fn new() -> Self {
+        Self {
+            terminal: std::io::stderr().is_terminal(),
+            showing: false,
+        }
+    }
+
+    /// A normal row. It replaces a live progress line first.
+    fn line(&mut self, text: &str) {
+        self.clear();
+        eprintln!("{text}");
+    }
+
+    /// A row that stays on one line on a terminal; a new row in CI.
+    fn progress(&mut self, text: &str) {
+        if self.terminal {
+            self.clear();
+            eprint!("{text}");
+            let _ = std::io::stderr().flush();
+            self.showing = true;
+        } else {
+            eprintln!("{text}");
+        }
+    }
+
+    /// Removes the live line, if there is one.
+    fn clear(&mut self) {
+        if self.showing {
+            eprint!("\r\x1b[2K");
+            let _ = std::io::stderr().flush();
+            self.showing = false;
+        }
     }
 }
 
@@ -501,7 +529,7 @@ fn answer(handle: &Handle, paint: Paint, choices: Choices, id: Id, ask: Ask) {
             let _ = handle.answer(id, &choices.allow_unchanged);
         }
         Ask::Rollback(_) => {
-            let _ = handle.answer(id, &(choices.on_failure == OnFailure::Rollback));
+            let _ = handle.answer(id, &(choices.on_failure != Some(OnFailure::Keep)));
         }
     }
 }
@@ -537,7 +565,7 @@ pub(crate) fn find<'a>(
         [] => {
             let known: Vec<&str> = projects.iter().map(|p| p.slug.as_str()).collect();
             Err(if known.is_empty() {
-                format!("no deployable named {name}: the deploy root has none")
+                format!("no deployable named {name}: the root file lists none")
             } else {
                 format!("no deployable named {name}; there is {}", known.join(", "))
             })

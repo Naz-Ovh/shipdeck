@@ -9,16 +9,20 @@ pub mod request;
 
 pub use agent::{
     AgentBackupCreate, AgentBackupCreated, AgentBackupRestore, AgentCleaned, AgentCleanupWork,
-    AgentDiscard, AgentDropRequest, AgentEvent, AgentEventAppend, AgentEventSaved, AgentEvents,
-    AgentEventsAfter, AgentEventsRecent, AgentFileInfo, AgentFileKind, AgentHello,
-    AgentHelloResult, AgentLinkShared, AgentLogLine, AgentLogsEnded, AgentLogsFollow,
-    AgentLogsStop, AgentLogsView, AgentManager, AgentOk, AgentPing, AgentRelease,
+    AgentCommandEnded, AgentCommandLease, AgentCommandLeaseStatus, AgentCommandLine,
+    AgentCommandOutput, AgentCommandStream, AgentCreateAppDir, AgentDiscard, AgentDropRequest,
+    AgentEvent, AgentEventAppend, AgentEventSaved, AgentEvents, AgentEventsAfter,
+    AgentEventsRecent, AgentFileInfo, AgentFileKind, AgentHealthFetch, AgentHealthFetchResult,
+    AgentHealthProbeRequest, AgentHealthProbeResult, AgentHealthResult, AgentHello,
+    AgentHelloResult, AgentInstallUnit, AgentLinkShared, AgentLogLine, AgentLogsEnded,
+    AgentLogsFollow, AgentLogsStop, AgentLogsView, AgentManager, AgentOk, AgentPing, AgentRelease,
     AgentReleaseContents, AgentReleaseContentsRequest, AgentReleaseFile, AgentReleaseFiles,
     AgentReleaseFilesRequest, AgentReleaseKind, AgentReleaseRead, AgentReleaseReadRequest,
-    AgentReleases, AgentReleasesRequest, AgentService, AgentServiceAction, AgentServiceControl,
-    AgentShutdown, AgentStatus, HashCurrent, HashCurrentResult, InspectWork, ProjectLock,
-    ServerFacts, ServerFactsRequest, SwitchRelease, UnpackRelease, UnpackResult, UploadPrepare,
-    UploadReservation, WorkInspection,
+    AgentReleases, AgentReleasesRequest, AgentRetireProcess, AgentRunCommand, AgentRunView,
+    AgentService, AgentServiceAction, AgentServiceControl, AgentServiceEnded, AgentServiceLine,
+    AgentShutdown, AgentStaticStatus, AgentStatus, HashCurrent, HashCurrentResult, InspectWork,
+    ProjectLock, ServerFacts, ServerFactsRequest, SwitchRelease, UnpackRelease, UnpackResult,
+    UploadPrepare, UploadReservation, WorkInspection,
 };
 pub use ask::{Ask, AskRollback, AskSecret, AskTrustHost, AskUnchanged, SecretAnswer};
 pub use common::{
@@ -30,9 +34,9 @@ pub use request::{
     ConnectionClose, DeployStart, Done, EventsRead, EventsReadResult, Initialize, InitializeResult,
     LogsFollow, LogsFollowResult, LogsStop, OperationStarted, ReleaseContents,
     ReleaseContentsResult, ReleaseReadFile, ReleaseReadFileResult, ReleasesList,
-    ReleasesListResult, RollbackStart, ServerInfoGet, ServerSetup, ServiceControl, SetupAccess,
-    SetupReport, StatusGet, StatusGetResult, WorkCleanup, WorkCleanupResult, WorkGet, WorkReport,
-    WorkspaceOpen, WorkspaceOpenResult,
+    ReleasesListResult, RollbackStart, ServerInfoGet, ServiceControl, SshOverride, StatusGet,
+    StatusGetResult, WorkCleanup, WorkCleanupResult, WorkGet, WorkReport, WorkspaceOpen,
+    WorkspaceOpenResult,
 };
 
 #[cfg(test)]
